@@ -19,7 +19,27 @@ const thTime = t => { const d = new Date(t); return `${pad(d.getDate())}/${pad(d
 const idTime = t => { const d = new Date(t); return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`; };
 function toast(s) { const e = document.createElement('span'); e.textContent = s; $('toast').replaceChildren(e); clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').replaceChildren(), 3500); }
 
+// ---------- Log ข้อผิดพลาด: เก็บในมือถือ 200 รายการล่าสุด แล้วส่งขึ้นแท็บ "Error Log" ในชีต (ข้อความเทคนิคเท่านั้น ไม่มีภาพ ทะเบียน หรือพิกัด) ----------
+let errLog = []; try { errLog = JSON.parse(localStorage.errlog || '[]'); } catch {}
+function logErr(where, e) {
+  let msg = String(e && (e.stack || e.message) || e).replace(/\s+/g, ' ').slice(0, 400);
+  if (cfg.key) msg = msg.split(cfg.key).join('***'); msg = msg.replace(/macros\/s\/[\w-]+/g, 'macros/s/***');
+  const last = errLog[errLog.length-1];
+  if (last && last.where === where && last.msg === msg && Date.now() - last.t < 600000) { last.n++; last.t = Date.now(); last.sent = false; }
+  else errLog.push({t:Date.now(), at:thTime(Date.now()), where, msg, n:1, sent:false});
+  errLog = errLog.slice(-200); try { localStorage.errlog = JSON.stringify(errLog); } catch {}
+}
+addEventListener('error', e => logErr('window', e.error || e.message));
+addEventListener('unhandledrejection', e => logErr('promise', e.reason));
+async function sendLog() {
+  const todo = errLog.filter(x => !x.sent).slice(0, 50); if (!todo.length || !cfg.url || !cfg.key) return;
+  await post({log:todo.map(({at, where, msg, n}) => ({at, where, msg, n}))}); todo.forEach(x => x.sent = true); localStorage.errlog = JSON.stringify(errLog);
+}
+
 // ---------- AI ----------
+// ONNX บนเว็บรันได้ทีละงาน ถ้าสั่งซ้อนกันจะเกิด "Session mismatch" จึงต่อคิวทุกโมเดล
+let inferQ = Promise.resolve();
+const infer = (s, t) => { const r = inferQ.then(async () => (await s.run({[s.inputNames[0]]: t}))[s.outputNames[0]]); inferQ = r.catch(() => {}); return r; };
 async function loadModels() {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = new URL('./', location.href).href;
@@ -44,7 +64,7 @@ const iou = (a, b) => { const w = Math.min(a[2],b[2]) - Math.max(a[0],b[0]), h =
 
 async function detectObjects(img) {
   const p = letterbox(img, 0, 0, img.width, img.height, 640);
-  const out = (await vehicle.run({[vehicle.inputNames[0]]: p.t}))[vehicle.outputNames[0]], d = out.data, n = out.dims[2], L = [];
+  const out = (await infer(vehicle, p.t)), d = out.data, n = out.dims[2], L = [];
   for (let i = 0; i < n; i++) {
     let c = -1, s = .3;
     for (const k of [0,2,3,5,7]) if (d[(4+k)*n+i] > s) { s = d[(4+k)*n+i]; c = k; }
@@ -60,7 +80,7 @@ async function detectObjects(img) {
 }
 // แยกถนนกับทางเท้า: คืนสัดส่วนพื้นรอบล้อรถ [ทางเท้า, ถนน]
 async function roadMap(img) {
-  const p = letterbox(img, 0, 0, img.width, img.height, 640), d = (await roadModel.run({[roadModel.inputNames[0]]: p.t}))[roadModel.outputNames[0]].data;
+  const p = letterbox(img, 0, 0, img.width, img.height, 640), d = (await infer(roadModel, p.t)).data;
   return b => {
     const w = b[2]-b[0], h = b[3]-b[1], q = (v, o) => Math.max(0, Math.min(639, Math.round(v*p.r + o)));
     const x0 = q(b[0]-w*.15, p.dx), x1 = q(b[2]+w*.15, p.dx), y0 = q(b[3]-h*.1, p.dy), y1 = q(b[3]+h*.15, p.dy); let sw = 0, rd = 0, n = 0;
@@ -70,7 +90,7 @@ async function roadMap(img) {
 }
 async function detectPlates(img, b, min = .4) {
   const w = b[2]-b[0], h = b[3]-b[1], p = letterbox(img, b[0], b[1], w, h, 384);
-  const out = (await plateModel.run({[plateModel.inputNames[0]]: p.t}))[plateModel.outputNames[0]], d = out.data, L = [];
+  const out = (await infer(plateModel, p.t)), d = out.data, L = [];
   for (let i = 0; i + 6 < d.length; i += 7) if (d[i+6] >= min)
     L.push({s: d[i+6], b: [b[0]+(d[i+1]-p.dx)/p.r, b[1]+(d[i+2]-p.dy)/p.r, b[0]+(d[i+3]-p.dx)/p.r, b[1]+(d[i+4]-p.dy)/p.r]});
   return L;
@@ -117,7 +137,9 @@ async function redact(src, target, objs, showPlate) {
   if (target.c === 2) hide([tb[0]+tw*.1, tb[1], tb[2]-tw*.1, tb[1]+th*.4]);                    // กระจกรถ: ไม่ให้เห็นหน้าคนในรถ
   people.forEach(q => { const h = q.b[3]-q.b[1], w = q.b[2]-q.b[0]; hide(target.c === 3 && iou(q.b, target.b) > .05 ? [q.b[0]-w*.1, q.b[1]-h*.08, q.b[2]+w*.1, q.b[1]+h*.42] : [q.b[0], q.b[1]-h*.05, q.b[2], q.b[3]]); });
   const others = cars.map(q => q.b);
-  const found = await detectPlates(src, R, .15), mine = showPlate && !sideOn(target.c, target.b) ? found.filter(p => owns(p.b, target.b, others)).sort((a, b) => b.s*(b.b[2]-b.b[0]) - a.s*(a.b[2]-a.b[0]))[0] : null;   // เปิดได้ป้ายเดียว
+  // หาป้ายในพื้นที่กว้างกว่า R เพื่อให้ป้ายรถคันอื่นที่คร่อมขอบ R ถูกเห็นทั้งแผ่น แล้วจึงปิดส่วนที่อยู่ใน R
+  const mx = tw*.25, my = th*.15, wide = [Math.max(0, R[0]-mx), Math.max(0, R[1]-my), Math.min(W, R[2]+mx), Math.min(H, R[3]+my)].map(Math.round);
+  const found = await detectPlates(src, wide, .15), mine = showPlate && !sideOn(target.c, target.b) ? found.filter(p => owns(p.b, target.b, others)).sort((a, b) => b.s*(b.b[2]-b.b[0]) - a.s*(a.b[2]-a.b[0]))[0] : null;   // เปิดได้ป้ายเดียว
   for (const p of found) if (p !== mine) hide(clipBox(p.b, W, H, .15));
   return out;
 }
@@ -187,7 +209,7 @@ const loopSize = () => loopIdx.reduce((a, x) => a + x.size, 0);
 const saveLocks = () => localStorage.locks = JSON.stringify([...locks]);
 async function loopLoad() {
   try { const d = await loopDir(), L = []; for await (const [n, h] of d.entries()) { const m = n.match(/^(\d+)_(\d+)\.(mp4|webm)$/), f = m && await h.getFile(); if (f && f.size) L.push({n, t0:+m[1], t1:+m[2], size:f.size}); else await d.removeEntry(n).catch(() => {}); }
-    loopIdx = L.sort((a, b) => a.t0-b.t0); } catch (e) { loopErr = 'บันทึกวนใช้ไม่ได้: ' + e.message; }
+    loopIdx = L.sort((a, b) => a.t0-b.t0); } catch (e) { loopErr = 'บันทึกวนใช้ไม่ได้: ' + e.message; logErr('loopLoad', e); }
 }
 async function loopTrim(d, limit) {          // ลบท่อนเก่าสุดก่อน ไม่ลบท่อนที่ล็อกไว้
   while (loopSize() > limit) { const x = loopIdx.find(q => !locks.has(q.n)); if (!x) { loopErr = 'พื้นที่เต็มด้วยคลิปที่ล็อกไว้'; return; } await d.removeEntry(x.n).catch(() => {}); loopIdx.splice(loopIdx.indexOf(x), 1); }
@@ -210,7 +232,7 @@ function loopSave(me) {
     loopErr = ''; await loopTrim(d, +cfg.gb*1e9 - me.blob.size);
     try { await write(); } catch (e) { if (e.name !== 'QuotaExceededError') throw e; await loopTrim(d, loopSize()*.9 - me.blob.size); await write(); }
     loopIdx.push({n, t0:me.t0, t1:me.t1, size:me.blob.size});
-  }).catch(e => { loopErr = 'บันทึกวนไม่สำเร็จ: ' + e.message; });
+  }).catch(e => { loopErr = 'บันทึกวนไม่สำเร็จ: ' + e.message; logErr('loopSave', e); });
 }
 let lockWins = [];
 function lockAround(a, b) { lockWins = lockWins.filter(w => w[1] > Date.now() - 60000); lockWins.push([a, b]); loopIdx.filter(x => x.t1 > a && x.t0 < b).forEach(x => locks.add(x.n)); saveLocks(); }
@@ -224,7 +246,7 @@ function saveMoment(kase, why) {
     const name = `${idTime(now)}_${kase}`, place = [cfg.place, dirText(p)].filter(Boolean).join(' ') || 'ยังไม่ระบุสถานที่';
     await tx('readwrite', s => s.add({event:name, row:{'รหัส':name, 'ประเภท':CASES[kase], 'ที่มา':why, 'สถานะ':'รอตรวจ', 'วันเวลา':thTime(now), 'พิกัด':gpsText(p), 'แผนที่':mapUrl(p), 'สถานที่/ทิศทาง':place, 'คุณภาพภาพป้าย':'คลิปอยู่ในมือถือ เปิดที่ "ย้อนดู"'}}));
     toast('ล็อกคลิปไว้ในมือถือแล้ว'); flush();
-  } catch (e) { toast('เก็บไม่สำเร็จ: ' + e.message); } }, 15000);
+  } catch (e) { toast('เก็บไม่สำเร็จ: ' + e.message); logErr('saveMoment', e); } }, 15000);
 }
 addEventListener('devicemotion', e => { const a = e.acceleration; if (cfg.shock && a && a.x != null && Math.hypot(a.x, a.y, a.z) > 25) saveMoment('impact', 'เซนเซอร์แรงกระแทก'); });
 
@@ -266,11 +288,11 @@ async function clipWork() {
   try {
     for (;;) {
       const [k] = await tx('readonly', s => s.getAllKeys(null, 1), 'c'); if (k === undefined) break;
-      const j = await tx('readonly', s => s.get(k), 'c'), c = await safeClip(j.seq, j.id, j.p).catch(e => (console.error(e), null));
+      const j = await tx('readonly', s => s.get(k), 'c'), c = await safeClip(j.seq, j.id, j.p).catch(e => (logErr('safeClip', e), null));
       if (c && await tx('readonly', s => s.count(k), 'c')) { await tx('readwrite', s => s.add({event:j.event, file:c.file, mime:c.mime, blob:c.blob})); flush(); }
       await tx('readwrite', s => s.delete(k), 'c');
     }
-  } catch (e) { console.error(e); }
+  } catch (e) { logErr('clipWork', e); }
   clipping = false;
 }
 setInterval(clipWork, 45000);
@@ -306,7 +328,8 @@ async function flush() {
       await post(it.blob ? {...it, blob:undefined, data:await b64(it.blob)} : it);
       await tx('readwrite', s => s.delete(k));
     }
-  } catch (e) { sendErr = e.name === 'TypeError' || e.name === 'AbortError' ? 'เน็ตไม่พร้อม จะส่งใหม่เอง' : e.message; }
+    if (!sendErr) await sendLog().catch(() => {});
+  } catch (e) { const net = e.name === 'TypeError' || e.name === 'AbortError'; sendErr = net ? 'เน็ตไม่พร้อม จะส่งใหม่เอง' : e.message; if (!net) logErr('send', e); }
   sending = false; showStatus();
 }
 setInterval(flush, 30000); addEventListener('online', flush);
@@ -368,7 +391,7 @@ async function finish(ev) {
   const imgs = [small(forAi, 1280), small(crop(forAi, near), 1024)]; if (about && best) imgs.push(small(best.c, 512));
   const [lx, ly, rx, ry] = near, deck = [lx, ly + (ry-ly)*.4, rx, ry];                 // ช่วงใต้ตู้ จุดที่มีตัวล็อก
   if (kase === 'lock') imgs.push(small(crop(forAi, deck), 1600));
-  if (kase === 'cargo') { const s = await sequence(ev).catch(e => (console.error(e), '')); if (s) imgs.push(s); }
+  if (kase === 'cargo') { const s = await sequence(ev).catch(e => (logErr('sequence', e), '')); if (s) imgs.push(s); }
   const side = kase === 'lock' ? crop(scene, deck) : null;
   const seq = cfg.clip ? await Promise.all(ring.filter(inWin).map(async f => ({t:f.t, blob:await f.blob, objs:f.objs}))) : null;
   const det = best || {t:now, c:crop(scene, near), p:ev.p}, px = best ? best.w : 0, q = !px ? 'ไม่พบป้าย' : px < MIN_PLATE ? 'ป้ายเล็กเกินไป' : 'ขนาดผ่านเกณฑ์';
@@ -433,7 +456,7 @@ async function step() {
     }
   }
   const ready = pending.filter(e => now >= e.now + POST); pending = pending.filter(e => !ready.includes(e));
-  ready.forEach(e => finish(e).catch(err => toast('บันทึกไม่สำเร็จ: ' + err.message)));
+  ready.forEach(e => finish(e).catch(err => { toast('บันทึกไม่สำเร็จ: ' + err.message); logErr('finish', err); }));
   draw(main);
 }
 function draw(main) {
@@ -444,7 +467,7 @@ function draw(main) {
 async function loop() {
   while (running) {
     const t = performance.now();
-    try { await step(); } catch (e) { console.error(e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
+    try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
     const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(10, FRAME_GAP - dt)));
     fps = fps*.8 + .2*1000/(performance.now() - t);
   }
@@ -478,7 +501,7 @@ async function start() {
 }
 function stop(msg) {
   running = false; recRotate(false); stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; lock?.release().catch(() => {}); lock = null;
-  pending.splice(0).forEach(e => finish(e).catch(() => {})); showStatus(msg);
+  pending.splice(0).forEach(e => finish(e).catch(err => logErr('finish', err))); showStatus(msg);
 }
 let powerTimer;
 function onPower() {
@@ -509,7 +532,9 @@ addEventListener('pointerdown', () => lastTouch = Date.now());
 setInterval(() => { showStatus(); if (running && Date.now() - lastTouch > 60000) dim(true); }, 1000);
 const F = $('f');
 function readForm() { for (const k in DEF) { const e = F.elements[k]; if (e) cfg[k] = e.type === 'checkbox' ? e.checked : e.value.trim(); } localStorage.cfg = JSON.stringify(cfg); }
-function openSettings() { for (const k in DEF) { const e = F.elements[k]; if (!e) continue; e.type === 'checkbox' ? e.checked = cfg[k] : e.value = cfg[k]; } $('set').style.display = 'block'; }
+function openSettings() { for (const k in DEF) { const e = F.elements[k]; if (!e) continue; e.type === 'checkbox' ? e.checked = cfg[k] : e.value = cfg[k]; } showLog(); $('set').style.display = 'block'; }
+function showLog() { $('errN').textContent = errLog.length; $('errOut').textContent = errLog.slice().reverse().map(x => `${x.at} [${x.where}]${x.n > 1 ? ' x' + x.n : ''}${x.sent ? '' : ' (ยังไม่ส่ง)'}\n${x.msg}`).join('\n\n') || 'ยังไม่มีข้อผิดพลาด'; }
+$('bErrClr').onclick = () => { errLog = []; localStorage.errlog = '[]'; showLog(); };
 $('bSet').onclick = openSettings;
 F.onsubmit = e => { e.preventDefault(); readForm(); $('set').style.display = 'none'; navigator.storage?.persist?.(); startGps(); stop(); if (!powerOk()) showStatus('พักไว้ เพราะไม่ได้ชาร์จ เสียบสายชาร์จเพื่อเริ่ม'); start(); flush(); if (cfg.url) post({test:true}).then(r => setAi(r.ai)).catch(() => {}); };
 $('bWipe').onclick = async () => { if (!confirm('ลบคลิปและรายการที่รอส่งทั้งหมดในมือถือ? กู้คืนไม่ได้')) return; await wipeAll(); $('testOut').textContent = 'ลบข้อมูลในมือถือแล้ว'; };

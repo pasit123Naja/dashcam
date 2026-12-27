@@ -36,6 +36,7 @@ button,input,select{font:inherit;color:inherit}
 #set .chk input{width:24px;height:24px;flex:none}
 #set input[type=text],#set input[type=url],#set input[type=password],#set select{width:100%;min-height:48px;margin-top:6px;padding:0 12px;background:#222a30;border:1px solid #56616a;border-radius:10px}
 #set small{color:#aab3ba;display:block;margin-top:4px}
+#errBox{margin:18px 0}#errBox summary{min-height:48px;display:flex;align-items:center}#errOut{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:40vh;overflow:auto;background:#222a30;border-radius:8px;padding:8px}
 .row{display:flex;gap:10px;margin-top:24px}
 .row button{flex:1}
 .go{min-height:52px;border:0;border-radius:12px;background:#ffc53d;color:#1b1500;font-weight:700}
@@ -71,6 +72,7 @@ button,input,select{font:inherit;color:inherit}
 <label class="chk"><input type="checkbox" name="pdpa" required>ฉันจะใช้เพื่อแจ้งเบาะแสต่อหน่วยงานเท่านั้น ไม่เผยแพร่ภาพหรือทะเบียน และตรวจทุกครั้งก่อนส่ง</label>
 <div class="row"><button type="button" class="small" id="bTest">ทดสอบส่ง Drive</button><button class="go">บันทึกและเริ่ม</button></div>
 <p id="testOut" role="status"></p>
+<details id="errBox"><summary>Log ข้อผิดพลาด (<span id="errN">0</span>)</summary><small>ส่งขึ้นแท็บ "Error Log" ในชีตรายการเองเมื่อมีเน็ต</small><pre id="errOut"></pre><button type="button" class="small" id="bErrClr">ล้าง Log ในมือถือ</button></details>
 <button type="button" class="small" id="bWipe">ลบข้อมูลทั้งหมดในมือถือ</button>
 </form></div>
 <script src="piexif.js"></script><script src="ort.webgpu.min.js"></script><script src="app.js"></script>
