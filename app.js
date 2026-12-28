@@ -485,6 +485,16 @@ function showStatus(msg) {
 }
 const powerOk = () => !cfg.charge || !battery || battery.charging;
 let starting = false;
+// ตั้งกล้องให้คมที่ถนนข้างหน้า: โฟกัส วัดแสง และสมดุลสีแบบต่อเนื่อง โดยเล็งกลางภาพ ไม่ใช่คอนโซลด้านล่างหรือท้องฟ้า
+// ตั้งทีละค่า เครื่องไหนไม่รองรับค่าใดก็ข้ามไป แล้วบันทึกค่าที่ได้จริงลง Log เพื่อตรวจทีหลัง
+async function tuneCamera(tr, cap) {
+  const want = [], sup = navigator.mediaDevices.getSupportedConstraints?.() || {};
+  for (const k of ['focusMode', 'exposureMode', 'whiteBalanceMode']) if (cap[k]?.includes('continuous')) want.push({[k]: 'continuous'});
+  if (sup.pointsOfInterest) want.push({pointsOfInterest: [{x: .5, y: .45}]});
+  for (const c of want) await tr.applyConstraints({advanced: [c]}).catch(e => logErr('กล้อง ' + Object.keys(c)[0], e));
+  const g = tr.getSettings?.() || {};
+  logErr('ข้อมูลกล้อง', JSON.stringify({w: g.width, h: g.height, fps: g.frameRate, focus: g.focusMode, exposure: g.exposureMode, zoom: g.zoom, poi: !!sup.pointsOfInterest, can: Object.keys(cap).join(' ')}));
+}
 async function start() {
   if (running || starting || document.hidden || !powerOk()) return; starting = true;
   try {
@@ -493,6 +503,7 @@ async function start() {
     stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:h*16/9}, height:{ideal:h}, frameRate:{ideal:30}}});
     const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities?.() || {};
     if (cap.zoom) await tr.applyConstraints({advanced:[{zoom:Math.min(cap.zoom.max, Math.max(cap.zoom.min, +cfg.zoom))}]}).catch(() => {});
+    await tuneCamera(tr, cap);
     tr.onended = () => { stop('กล้องถูกแอปอื่นใช้อยู่'); setTimeout(start, 3000); };
     v.srcObject = stream; await v.play(); running = true;
     lock = await navigator.wakeLock?.request('screen').catch(() => null); recStart(); loop(); showStatus();
