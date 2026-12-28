@@ -296,10 +296,13 @@ async function clipWork() {
   clipping = false;
 }
 setInterval(clipWork, 45000);
+// สถานะทุก 10 นาทีขณะทำงาน ลงแท็บ Error Log ไว้ปรับจูน (ตัวเลขเทคนิคเท่านั้น ไม่มีภาพ ทะเบียน หรือพิกัด)
+setInterval(() => { if (!running) return; const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
+  logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), engine, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
 async function judge(k, it) {
   const r = await post({judge:true, event:it.event, kase:it.cand ? '' : it.kase, hint:it.hint, imgs:it.imgs});
   setAi(r.ai); let items = [], name = it.event;
-  if (r.skip) { if (it.must || it.local) items = it.then; }
+  if (r.skip) { logErr('AI ข้าม', r.skip); if (it.must || it.local) items = it.then; }
   else {
     judged++; const hit = r.hits[0];
     if (hit || it.must) {
