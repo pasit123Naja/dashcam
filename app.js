@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const CASES = {smoke:'รถควันดำ', plate:'ป้ายทะเบียนชำรุด/ซีดจาง/ไม่ติดป้าย', cargo:'รถบรรทุกไม่คลุมผ้า/ของล้นหรือไม่รัดกุม', light:'ไฟท้าย/ไฟเบรกผิดปกติ', overhang:'ของยื่นท้ายไม่ติดธงแดง (ทดลอง)', lock:'รถบรรทุกไม่ล็อกตู้คอนเทนเนอร์', sidewalk:'ขับขี่หรือจอดรถบนทางเท้า', impact:'แรงกระแทก', keep:'เก็บคลิปเอง'};
-const AGENCY = k => k === 'sidewalk' ? 'เทศกิจ กทม. หรือเทศบาล' : k === 'overhang' ? 'ยังไม่ยืนยัน (ถาม 1584)' : ['impact','keep'].includes(k) ? '' : 'กรมการขนส่งทางบก 1584';
+const CASES = {smoke:'รถควันดำ', plate:'ป้ายทะเบียนชำรุด/ซีดจาง/ไม่ติดป้าย', cargo:'รถบรรทุกไม่คลุมผ้า/ของล้นหรือไม่รัดกุม', light:'ไฟท้าย/ไฟเบรกผิดปกติ', overhang:'ของยื่นท้ายไม่ติดธงแดง (ทดลอง)', lock:'รถบรรทุกไม่ล็อกตู้คอนเทนเนอร์', sidewalk:'ขับขี่หรือจอดรถบนทางเท้า', redcurb:'จอดรถริมขอบทางขาวแดง (ทดลอง)', impact:'แรงกระแทก', keep:'เก็บคลิปเอง'};
+const AGENCY = k => k === 'sidewalk' ? 'เทศกิจ กทม. หรือเทศบาล' : k === 'overhang' ? 'ยังไม่ยืนยัน (ถาม 1584)' : k === 'redcurb' ? 'ยังไม่ยืนยัน (ถามตำรวจจราจร 1197)' : ['impact','keep'].includes(k) ? '' : 'กรมการขนส่งทางบก 1584';
 const VEH = new Set([2,3,5,7]);
 const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, FADED = 28, FRAME_GAP = 200;
 const DEF = {url:'', key:'', place:'', zoom:'1', res:'2160', auto:true, clip:true, charge:true, loop:true, gb:'20', shock:true, cand:true, aiOn:false, days:'3', pdpa:false};
@@ -522,7 +522,11 @@ function onPower() {
 document.addEventListener('visibilitychange', () => document.hidden ? stop('พักไว้ เพราะแอปไม่ได้อยู่บนจอ') : start());
 
 // ---------- ปุ่ม ----------
-$('marks').onclick = e => { const k = e.target.dataset.case; if (!k || !frame) return; const t = mainCar(frame.width); t && Date.now() - t.seen < 1500 ? trigger(frame, last, t, k, 'คนกดบันทึก', Date.now(), {must:true}) : toast('ยังไม่เห็นรถในภาพ'); };
+// เลขรุ่นที่ติดตั้งอยู่จริงในเครื่อง (ชื่อแคชของ sw.js) ไว้ดูว่าอัปเดตแล้วหรือยัง
+async function showVer() { try { const v = (await caches.keys()).filter(k => /^dashcam-v\d+$/.test(k)).sort((a, b) => +b.slice(9) - +a.slice(9))[0] || ''; document.querySelectorAll('.ver').forEach(e => e.textContent = v.replace('dashcam-', '')); } catch {} }
+// ขอบขาวแดง (พักไว้ ปุ่มถูกปิดใน index.html เพราะยังไม่พบส่วนแบ่ง): รถที่จอดอยู่ริมซ้ายมักไม่ใช่คันหน้า จึงเลือกคันใหญ่สุดที่เพิ่งเห็นในครึ่งซ้ายของภาพ
+const leftCar = W => tracks.filter(t => Date.now() - t.seen < 1500 && (t.b[0] + t.b[2])/2 < W/2).sort((a, b) => (b.b[2]-b.b[0]) - (a.b[2]-a.b[0]))[0];
+$('marks').onclick = e => { const k = e.target.dataset.case; if (!k || !frame) return; const t = k === 'redcurb' && leftCar(frame.width) || mainCar(frame.width); t && Date.now() - t.seen < 1500 ? trigger(frame, last, t, k, 'คนกดบันทึก', Date.now(), {must:true}) : toast('ยังไม่เห็นรถในภาพ'); };
 $('cam').onclick = e => { if (!frame) return; const r = $('cam').getBoundingClientRect(), k = Math.min(r.width/frame.width, r.height/frame.height), x = (e.clientX - (r.width - frame.width*k)/2)/k, y = (e.clientY - (r.height - frame.height*k)/2)/k;
   picked = tracks.filter(t => x >= t.b[0] && x <= t.b[2] && y >= t.b[1] && y <= t.b[3]).sort((a, b) => (a.b[2]-a.b[0]) - (b.b[2]-b.b[0]))[0] || null; };
 $('bKeep').onclick = () => saveMoment('keep', 'คนกดบันทึก');
@@ -553,6 +557,7 @@ $('bTest').onclick = async () => { readForm(); $('testOut').textContent = 'ก�
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  showVer(); navigator.serviceWorker?.addEventListener('controllerchange', () => setTimeout(showVer, 1500));
   battery = await navigator.getBattery?.().catch(() => null) || null; battery?.addEventListener('chargingchange', onPower);
   await loopLoad(); await loopExpire(); showStatus(); flush();
   if (!localStorage.cfg || !cfg.pdpa) return openSettings();

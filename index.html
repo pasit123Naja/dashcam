@@ -16,6 +16,7 @@ button,input,select{font:inherit;color:inherit}
 #top{position:fixed;top:0;left:0;right:0;padding:calc(4px + env(safe-area-inset-top)) 8px 4px;display:flex;gap:6px;align-items:center;background:rgba(16,20,24,.45)}
 #status{flex:1;min-width:0;font-size:11px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #status b{display:block;font-size:13px}
+.ver{font-size:10px;font-weight:400;color:#aab3ba;display:inline!important}
 #top .small{min-height:36px;padding:0 10px;font-size:13px;border-radius:8px;background:rgba(34,42,48,.8)}
 .small{min-height:48px;padding:0 14px;border:1px solid #56616a;border-radius:10px;background:#222a30}
 #marks{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:4px 8px calc(4px + env(safe-area-inset-bottom));background:rgba(16,20,24,.35)}
@@ -47,17 +48,17 @@ button,input,select{font:inherit;color:inherit}
 </head>
 <body>
 <div id="cam"><video id="v" playsinline muted></video><canvas id="o"></canvas></div>
-<div id="top"><div id="status" role="status"><b id="s1">กำลังเปิด...</b><span id="s2"></span></div>
+<div id="top"><div id="status" role="status"><b><span id="s1">กำลังเปิด...</span> <small class="ver"></small></b><span id="s2"></span></div>
 <button class="small" id="bKeep">เก็บคลิป</button><button class="small" id="bView">ย้อนดู</button><button class="small" id="bDim">พักจอ</button><button class="small" id="bSet">ตั้งค่า</button></div>
 <div id="toast"></div>
 <div id="marks">
-<button data-case="plate">ป้าย</button><button data-case="sidewalk">ทางเท้า</button><button data-case="cargo">บรรทุก</button><button data-case="overhang">ยื่นท้าย</button><button data-case="lock">ล็อกตู้</button><button data-case="light">ไฟ</button><button data-case="smoke">ควันดำ</button>
+<button data-case="plate">ป้าย</button><button data-case="sidewalk">ทางเท้า</button><button data-case="cargo">บรรทุก</button><button data-case="overhang">ยื่นท้าย</button><!-- พักไว้ 28 ธ.ค. 2026: ยังไม่พบส่วนแบ่ง <button data-case="redcurb">ขาวแดง</button> --><button data-case="lock">ล็อกตู้</button><button data-case="light">ไฟ</button><button data-case="smoke">ควันดำ</button>
 </div>
 <div id="dim"><div><span id="dimState"></span><br>แตะเพื่อเปิดจอ<br><span id="dimInfo"></span></div></div>
 <div id="play"><video id="pv" playsinline controls></video><div id="pt" role="status"></div><input id="pr" type="range" min="0" value="0" aria-label="เลือกช่วงเวลา">
 <div class="row"><button class="small" id="pb">ก่อนหน้า</button><button class="small" id="pn">ถัดไป</button><button class="small" id="pl">ล็อก</button><button class="small" id="pd">บันทึกลงเครื่อง</button><button class="small" id="px">ปิด</button></div></div>
 <div id="set"><form id="f">
-<h1>ตั้งค่า</h1><small>ทำครั้งเดียว บันทึกไว้ในมือถือเครื่องนี้</small>
+<h1>ตั้งค่า <small class="ver"></small></h1><small>ทำครั้งเดียว บันทึกไว้ในมือถือเครื่องนี้</small>
 <label>ลิงก์รับไฟล์ของ Google Drive<input type="url" name="url" placeholder="https://script.google.com/macros/s/.../exec"></label>
 <label>รหัสลับ<input type="password" name="key" autocomplete="off"><small>ได้จากการรัน setup ใน Apps Script</small></label>
 <label>ถนนหรือจุดสังเกตที่ขับประจำ<input type="text" name="place" placeholder="เว้นว่างได้"></label>
