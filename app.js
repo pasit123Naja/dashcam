@@ -9,6 +9,7 @@ let cfg = {...DEF};
 try { cfg = {...DEF, ...JSON.parse(localStorage.cfg || '{}')}; } catch {}
 
 const v = $('v'), o = $('o');
+const ms = {draw: 0, det: 0, all: 0};
 let running = false, stream = null, vehicle, plateModel, roadModel, roadAt = 0, judged = 0, judgeHit = 0, engine = '', tracks = [], nextId = 1, picked = null,
     pending = [], done = {}, pos = null, fps = 0, lock = null, battery = null, lastTouch = Date.now(), waiting = 0, sendErr = '';
 
@@ -298,7 +299,7 @@ async function clipWork() {
 setInterval(clipWork, 45000);
 // สถานะทุก 10 นาทีขณะทำงาน ลงแท็บ Error Log ไว้ปรับจูน (ตัวเลขเทคนิคเท่านั้น ไม่มีภาพ ทะเบียน หรือพิกัด)
 setInterval(() => { if (!running) return; const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
-  logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), engine, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
+  logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), ms: {draw: Math.round(ms.draw), det: Math.round(ms.det), all: Math.round(ms.all)}, engine, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
 async function judge(k, it) {
   const r = await post({judge:true, event:it.event, kase:it.cand ? '' : it.kase, hint:it.hint, imgs:it.imgs});
   setAi(r.ai); let items = [], name = it.event;
@@ -418,8 +419,8 @@ let frame = null, last = [], ring = [], ringAt = 0;
 async function step() {
   if (!v.videoWidth || document.hidden) return;
   if (!frame || frame.width !== v.videoWidth || frame.height !== v.videoHeight) frame = canvas(v.videoWidth, v.videoHeight);
-  const now = Date.now(), W = frame.width, H = frame.height; g2(frame).drawImage(v, 0, 0);
-  const objs = last = await detectObjects(frame); track(objs, now);
+  const t0 = performance.now(), now = Date.now(), W = frame.width, H = frame.height; g2(frame).drawImage(v, 0, 0); const t1 = performance.now();
+  const objs = last = await detectObjects(frame); track(objs, now); ms.draw = ms.draw*.9 + .1*(t1-t0); ms.det = ms.det*.9 + .1*(performance.now()-t1);   // วัดเวลาแต่ละช่วง ลง log สถานะ
   if (cfg.clip && now - ringAt > 480) {       // ภาพย้อนหลัง 14 วินาที อยู่ในหน่วยความจำ
     ringAt = now; const k = Math.min(1, 1280/W), c = canvas(W*k, H*k); g2(c).drawImage(frame, 0, 0, c.width, c.height);
     ring.push({t:now, blob:new Promise(ok => c.toBlob(ok, 'image/jpeg', .8)), objs:objs.map(q => ({id:q.t?.id, c:q.c, b:q.b.map(z => z*k)}))}); ring = ring.filter(f => now - f.t < 15000);
@@ -472,7 +473,7 @@ async function loop() {
     const t = performance.now();
     try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
     const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(10, FRAME_GAP - dt)));
-    fps = fps*.8 + .2*1000/(performance.now() - t);
+    fps = fps*.8 + .2*1000/(performance.now() - t); ms.all = ms.all*.9 + .1*dt;
   }
 }
 let why = '';
