@@ -487,9 +487,9 @@ function showStatus(msg) {
   $('dimInfo').textContent = loopErr || waiting ? `รอส่ง ${waiting} ไฟล์` : '';
   document.querySelectorAll('#marks button').forEach(b => b.disabled = !running);
 }
-// พักไว้ระหว่างทดสอบ (28 ธ.ค. 2026 เจ้าของสั่ง): ไม่ต้องเสียบสายชาร์จก็ทำงาน และไม่ปิดเองเมื่อดับรถ จะเปิดคืนให้ใช้บรรทัดล่าง
-// const powerOk = () => !cfg.charge || !battery || battery.charging;
-const powerOk = () => true;
+const powerOk = () => !cfg.charge || !battery || battery.charging;
+// ปุ่มบนจอ: สลับว่าต้องเสียบสายชาร์จถึงทำงานไหม ระหว่างเดินทางจะได้ใช้สายชาร์จอย่างอื่น
+const powLabel = () => { $('bPow').textContent = cfg.charge ? '🔌 ชาร์จ' : '🔋 แบต'; };
 let starting = false;
 // ตั้งกล้องให้คมที่ถนนข้างหน้า: โฟกัส วัดแสง และสมดุลสีแบบต่อเนื่อง โดยเล็งกลางภาพ ไม่ใช่คอนโซลด้านล่างหรือท้องฟ้า
 // ตั้งทีละค่า เครื่องไหนไม่รองรับค่าใดก็ข้ามไป แล้วบันทึกค่าที่ได้จริงลง Log เพื่อตรวจทีหลัง
@@ -557,7 +557,9 @@ function openSettings() { for (const k in DEF) { const e = F.elements[k]; if (!e
 function showLog() { $('errN').textContent = errLog.length; $('errOut').textContent = errLog.slice().reverse().map(x => `${x.at} [${x.where}]${x.n > 1 ? ' x' + x.n : ''}${x.sent ? '' : ' (ยังไม่ส่ง)'}\n${x.msg}`).join('\n\n') || 'ยังไม่มีข้อผิดพลาด'; }
 $('bErrClr').onclick = () => { errLog = []; localStorage.errlog = '[]'; showLog(); };
 $('bSet').onclick = openSettings;
-F.onsubmit = e => { e.preventDefault(); readForm(); $('set').style.display = 'none'; navigator.storage?.persist?.(); startGps(); stop(); if (!powerOk()) showStatus('พักไว้ เพราะไม่ได้ชาร์จ เสียบสายชาร์จเพื่อเริ่ม'); start(); flush(); if (cfg.url) post({test:true}).then(r => setAi(r.ai)).catch(() => {}); };
+$('bPow').onclick = () => { cfg.charge = !cfg.charge; localStorage.cfg = JSON.stringify(cfg); powLabel();
+  toast(cfg.charge ? 'ต้องเสียบสายชาร์จ: ถอดสายแล้วกล้องปิดเองใน 15 วินาที' : 'ใช้แบตได้: กล้องทำงานต่อแม้ไม่เสียบสาย ปิดแอปเองเมื่อเลิกใช้'); onPower(); };
+F.onsubmit = e => { e.preventDefault(); readForm(); powLabel(); $('set').style.display = 'none'; navigator.storage?.persist?.(); startGps(); stop(); if (!powerOk()) showStatus('พักไว้ เพราะไม่ได้ชาร์จ เสียบสายชาร์จเพื่อเริ่ม'); start(); flush(); if (cfg.url) post({test:true}).then(r => setAi(r.ai)).catch(() => {}); };
 $('bWipe').onclick = async () => { if (!confirm('ลบคลิปและรายการที่รอส่งทั้งหมดในมือถือ? กู้คืนไม่ได้')) return; await wipeAll(); $('testOut').textContent = 'ลบข้อมูลในมือถือแล้ว'; };
 $('bTest').onclick = async () => { readForm(); $('testOut').textContent = 'กำลังทดสอบ...'; try { const r = await post({test:true}); setAi(r.ai); $('testOut').textContent = 'เชื่อมต่อ Drive สำเร็จ' + (r.ai ? ' และ AI อ่านภาพพร้อมใช้' : ' แต่ยังไม่ได้ใส่ GEMINI_KEY'); } catch (e) { $('testOut').textContent = 'ยังเชื่อมต่อไม่ได้: ' + (e.name === 'TypeError' ? 'ตรวจลิงก์ หรือการตั้งค่า "ทุกคน" ตอน Deploy' : e.message); } };
 
@@ -567,5 +569,5 @@ $('bTest').onclick = async () => { readForm(); $('testOut').textContent = 'ก�
   battery = await navigator.getBattery?.().catch(() => null) || null; battery?.addEventListener('chargingchange', onPower);
   await loopLoad(); await loopExpire(); showStatus(); flush();
   if (!localStorage.cfg || !cfg.pdpa) return openSettings();
-  startGps(); if (!powerOk()) showStatus('พักไว้ เพราะไม่ได้ชาร์จ เสียบสายชาร์จเพื่อเริ่ม'); start();
+  powLabel(); startGps(); if (!powerOk()) showStatus('พักไว้ เพราะไม่ได้ชาร์จ เสียบสายชาร์จเพื่อเริ่ม'); start();
 })();
