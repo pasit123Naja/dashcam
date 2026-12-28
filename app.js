@@ -487,7 +487,9 @@ function showStatus(msg) {
   $('dimInfo').textContent = loopErr || waiting ? `รอส่ง ${waiting} ไฟล์` : '';
   document.querySelectorAll('#marks button').forEach(b => b.disabled = !running);
 }
-const powerOk = () => !cfg.charge || !battery || battery.charging;
+// พักไว้ระหว่างทดสอบ (28 ธ.ค. 2026 เจ้าของสั่ง): ไม่ต้องเสียบสายชาร์จก็ทำงาน และไม่ปิดเองเมื่อดับรถ จะเปิดคืนให้ใช้บรรทัดล่าง
+// const powerOk = () => !cfg.charge || !battery || battery.charging;
+const powerOk = () => true;
 let starting = false;
 // ตั้งกล้องให้คมที่ถนนข้างหน้า: โฟกัส วัดแสง และสมดุลสีแบบต่อเนื่อง โดยเล็งกลางภาพ ไม่ใช่คอนโซลด้านล่างหรือท้องฟ้า
 // ตั้งทีละค่า เครื่องไหนไม่รองรับค่าใดก็ข้ามไป แล้วบันทึกค่าที่ได้จริงลง Log เพื่อตรวจทีหลัง
