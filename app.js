@@ -14,7 +14,8 @@ let running = false, stream = null, vehicle, plateModel, roadModel, roadAt = 0, 
     pending = [], done = {}, pos = null, fps = 0, lock = null, battery = null, lastTouch = Date.now(), waiting = 0, sendErr = '';
 
 const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const g2 = c => c.getContext('2d', {willReadFrequently:true});
+// ไม่ใช้ willReadFrequently: ภาพ 4K อยู่บน GPU ไม่ต้องดึงทั้งภาพมา CPU ทุกเฟรม (log 29 ธ.ค. ขั้นนี้ใช้ 300–540 ms ต่อเฟรม)
+const g2 = c => c.getContext('2d');
 const pad = (n, k = 2) => String(n).padStart(k, '0');
 const thTime = t => { const d = new Date(t); return `${pad(d.getDate())}/${pad(d.getMonth()+1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
 const idTime = t => { const d = new Date(t); return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`; };
@@ -123,7 +124,7 @@ function pixelate(x, b) {
   g2(m).drawImage(x.canvas, b[0], b[1], w, h, 0, 0, 64, 64); tx.drawImage(m, 0, 0, 8, 8); x.drawImage(t, 0, 0, 8, 8, b[0], b[1], w, h);
 }
 // PDPA: เบลอทั้งภาพก่อน แล้วเปิดให้ชัดเฉพาะรถเป้าหมาย สิ่งที่ AI มองไม่เห็นจึงยังถูกเบลอ
-async function redact(src, target, objs, showPlate) {
+async function redact(src, target, objs) {
   const W = src.width, H = src.height, out = canvas(W, H), x = g2(out), lo = canvas(W/16, H/16), lx = g2(lo);
   lx.imageSmoothingQuality = x.imageSmoothingQuality = 'high'; lx.drawImage(src, 0, 0, lo.width, lo.height); x.drawImage(lo, 0, 0, W, H);
   if (!target) return out;
@@ -137,11 +138,7 @@ async function redact(src, target, objs, showPlate) {
   cars.forEach(q => { const w = Math.min(q.b[2], tb[2]) - Math.max(q.b[0], tb[0]); if (w > 0 && w < tw*.25) hide([Math.max(q.b[0],tb[0]), Math.max(q.b[1],tb[1]), Math.min(q.b[2],tb[2]), Math.min(q.b[3],tb[3])]); });
   if (target.c === 2) hide([tb[0]+tw*.1, tb[1], tb[2]-tw*.1, tb[1]+th*.4]);                    // กระจกรถ: ไม่ให้เห็นหน้าคนในรถ
   people.forEach(q => { const h = q.b[3]-q.b[1], w = q.b[2]-q.b[0]; hide(target.c === 3 && iou(q.b, target.b) > .05 ? [q.b[0]-w*.1, q.b[1]-h*.08, q.b[2]+w*.1, q.b[1]+h*.42] : [q.b[0], q.b[1]-h*.05, q.b[2], q.b[3]]); });
-  const others = cars.map(q => q.b);
-  // หาป้ายในพื้นที่กว้างกว่า R เพื่อให้ป้ายรถคันอื่นที่คร่อมขอบ R ถูกเห็นทั้งแผ่น แล้วจึงปิดส่วนที่อยู่ใน R
-  const mx = tw*.25, my = th*.15, wide = [Math.max(0, R[0]-mx), Math.max(0, R[1]-my), Math.min(W, R[2]+mx), Math.min(H, R[3]+my)].map(Math.round);
-  const found = await detectPlates(src, wide, .15), mine = showPlate && !sideOn(target.c, target.b) ? found.filter(p => owns(p.b, target.b, others)).sort((a, b) => b.s*(b.b[2]-b.b[0]) - a.s*(a.b[2]-a.b[0]))[0] : null;   // เปิดได้ป้ายเดียว
-  for (const p of found) if (p !== mine) hide(clipBox(p.b, W, H, .15));
+  // ป้ายทะเบียนไม่ต้องปิด (29 ธ.ค. 2026 เจ้าของปรึกษาทนายแล้ว) รถคันอื่นใน R ยังถูกเบลอทั้งคันเพราะกระจกและคนขี่ ส่วนคนยังเบลอตามเดิม
   return out;
 }
 function guessColor(c) {
@@ -269,7 +266,7 @@ async function safeClip(seq, id, p) {
   const done = []; let W = 0, H = 0;
   for (const f of seq) {
     const im = await createImageBitmap(await f.blob), c = canvas(im.width, im.height); g2(c).drawImage(im, 0, 0); im.close(); W = c.width; H = c.height;
-    const t = f.objs.find(o => o.id === id), r = await redact(c, t, f.objs.filter(o => o !== t), true), x = g2(r), txt = `${thTime(f.t)}  GPS ${p ? p.lat.toFixed(5) + ', ' + p.lon.toFixed(5) : 'ไม่มีพิกัด'}`;
+    const t = f.objs.find(o => o.id === id), r = await redact(c, t, f.objs.filter(o => o !== t)), x = g2(r), txt = `${thTime(f.t)}  GPS ${p ? p.lat.toFixed(5) + ', ' + p.lon.toFixed(5) : 'ไม่มีพิกัด'}`;
     x.font = '26px system-ui,"Noto Sans Thai",sans-serif'; x.fillStyle = 'rgba(0,0,0,.65)'; x.fillRect(0, H-44, x.measureText(txt).width + 32, 44); x.fillStyle = '#fff'; x.fillText(txt, 16, H-14);
     done.push({t:f.t, b:await new Promise(ok => r.toBlob(ok, 'image/jpeg', .85))});
   }
@@ -377,7 +374,7 @@ async function sequence(ev) {
   const out = canvas(1280, 960), x = g2(out); x.fillStyle = '#000'; x.fillRect(0, 0, 1280, 960);
   for (let i = 0; i < 4; i++) {
     const f = pick[i], q = at(f), im = await createImageBitmap(await f.blob), c = canvas(im.width, im.height); g2(c).drawImage(im, 0, 0); im.close();
-    const r = await redact(c, q, f.objs.filter(z => z !== q), false), w = q.b[2]-q.b[0], h = q.b[3]-q.b[1];
+    const r = await redact(c, q, f.objs.filter(z => z !== q)), w = q.b[2]-q.b[0], h = q.b[3]-q.b[1];
     const p = crop(r, clipBox([q.b[0]-w*.15, q.b[1]-h*.1, q.b[2]+w*.15, q.b[3]+h*.2], c.width, c.height)), k = Math.min(632/p.width, 472/p.height);
     x.drawImage(p, i%2*640, (i>>1)*480, p.width*k, p.height*k);
   }
@@ -391,7 +388,7 @@ async function finish(ev) {
   if (why.includes('ไม่พบป้าย')) { if (looks.filter(l => l.found).length > .3*looks.length) return; best = null; }
   const small = (c, m) => { const k = Math.min(1, m/Math.max(c.width, c.height)), o = canvas(c.width*k, c.height*k); g2(o).drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', .85).split(',')[1]; };
   const name = `${idTime(now)}_${kase}_${t.id}`, W = ev.img.width, H = ev.img.height, tgt = {b:ev.box, c:ev.c}, near = clipBox(ev.box, W, H, .1), about = kase === 'plate' && !ev.cand;
-  const scene = await redact(ev.img, tgt, ev.rest, true), forAi = about ? scene : await redact(ev.img, tgt, ev.rest, false);      // ให้ AI ดูแบบปิดป้าย เว้นแต่สงสัยเรื่องป้าย
+  const scene = await redact(ev.img, tgt, ev.rest), forAi = scene;      // ป้ายไม่ต้องปิดแล้ว AI จึงเห็นภาพเดียวกับคน
   const imgs = [small(forAi, 1280), small(crop(forAi, near), 1024)]; if (about && best) imgs.push(small(best.c, 512));
   const [lx, ly, rx, ry] = near, deck = [lx, ly + (ry-ly)*.4, rx, ry];                 // ช่วงใต้ตู้ จุดที่มีตัวล็อก
   if (kase === 'lock') imgs.push(small(crop(forAi, deck), 1600));
@@ -408,7 +405,7 @@ async function finish(ev) {
     {event:name, row:{'รหัส':name, 'ประเภท':CASES[kase], 'ที่มา':why, 'สถานะ':'รอตรวจ', 'วันเวลา':thTime(now), 'พิกัด':gpsText(ev.p), 'แผนที่':mapUrl(ev.p), 'สถานที่/ทิศทาง':place, 'ทะเบียน':'', 'จังหวัด':'', 'ยี่ห้อ':'', 'รุ่น':'',
       'สีรถ (AI ประมาณ)':guessColor(crop(ev.img, tb)), 'คุณภาพภาพป้าย':`${q} (${px} px)`, 'ผู้ตรวจ':'', 'หน่วยงาน':AGENCY(kase)}}];
   if (side) items.splice(2, 0, {event:name, file:'side.jpg', mime:'image/jpeg', data:toJpeg(stamp(side, [`${thTime(now)}  |  ภาพขยายจุดล็อกตู้`, `GPS ${gpsText(ev.p)}`]), now, ev.p)});
-  const it = {judge:true, event:name, kase, id:t.id, at:now, p:ev.p, must:!!ev.must, local:!!ev.local, hint:ev.hint || '', cand:!!ev.cand, imgs, plate:best ? small(best.c, 512) : '', seq, then:items};
+  const it = {judge:true, event:name, kase, id:t.id, at:now, p:ev.p, must:!!ev.must, local:!!ev.local, hint:ev.hint || '', cand:!!ev.cand, imgs, plate:best ? small(best.c, 512) : small(crop(scene, near), 1024), seq, then:items};
   let rec = [it]; if (!cfg.aiOn) { rec = ev.cand && !ev.local ? [] : items; if (rec.length) await addClip(it, name); }
   await tx('readwrite', s => { let r = s.count(); rec.forEach(i => r = s.add(i)); return r; });
   if (!ev.cand) toast('เก็บแล้ว กำลังส่ง Drive'); flush();
