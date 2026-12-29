@@ -119,27 +119,20 @@ function owns(pb, tb, others) {
   const cx = (pb[0]+pb[2])/2, off = b => Math.abs(cx - (b[0]+b[2])/2) / Math.max(1, b[2]-b[0]);
   return off(tb) < .38 && others.every(q => q[0] >= pb[2] || q[2] <= pb[0] || q[1] >= pb[3] || q[3] <= pb[1] || off(tb) < off(q));
 }
-function pixelate(x, b) {
+function pixelate(x, b, n = 8) {
   const w = b[2]-b[0], h = b[3]-b[1]; if (w < 1 || h < 1) return;
-  const t = canvas(8, 8), tx = g2(t), m = canvas(64, 64); tx.imageSmoothingQuality = 'high';
-  g2(m).drawImage(x.canvas, b[0], b[1], w, h, 0, 0, 64, 64); tx.drawImage(m, 0, 0, 8, 8); x.drawImage(t, 0, 0, 8, 8, b[0], b[1], w, h);
+  const t = canvas(n, n), tx = g2(t), m = canvas(64, 64); tx.imageSmoothingQuality = 'high';
+  g2(m).drawImage(x.canvas, b[0], b[1], w, h, 0, 0, 64, 64); tx.drawImage(m, 0, 0, n, n); x.drawImage(t, 0, 0, n, n, b[0], b[1], w, h);
 }
-// PDPA: เบลอทั้งภาพก่อน แล้วเปิดให้ชัดเฉพาะรถเป้าหมาย สิ่งที่ AI มองไม่เห็นจึงยังถูกเบลอ
+// PDPA: เบลอเฉพาะหน้าคน (29 ธ.ค. 2026 เจ้าของปรึกษาทนายแล้ว: ต้องเบลอแค่คน) ฉากหลัง รถคันอื่น กระจกรถ และป้ายทะเบียนเห็นตามจริง
+// เบลอได้เฉพาะคนที่ AI ในเครื่องมองเห็น คนที่เล็กมากหรืออยู่หลังกระจกรถจะไม่ถูกเบลอ
 async function redact(src, target, objs) {
-  const W = src.width, H = src.height, out = canvas(W, H), x = g2(out), lo = canvas(W/16, H/16), lx = g2(lo);
-  lx.imageSmoothingQuality = x.imageSmoothingQuality = 'high'; lx.drawImage(src, 0, 0, lo.width, lo.height); x.drawImage(lo, 0, 0, W, H);
-  if (!target) return out;
-  const tb = clipBox(target.b, W, H), tw = tb[2]-tb[0], th = tb[3]-tb[1]; if (tw < 8 || th < 8) return out;
-  const R = [Math.max(0, tb[0]-tw*.3), Math.max(0, tb[1]-th*.15), Math.min(W, tb[2]+tw*.3), Math.min(H, tb[3]+th*.2)].map(Math.round);
-  const put = b => x.drawImage(src, b[0], b[1], b[2]-b[0], b[3]-b[1], b[0], b[1], b[2]-b[0], b[3]-b[1]);
-  const cutR = b => [Math.max(b[0],R[0]), Math.max(b[1],R[1]), Math.min(b[2],R[2]), Math.min(b[3],R[3])].map(Math.round), ok = b => b[2]-b[0] > 1 && b[3]-b[1] > 1;
-  const hide = b => { const c = cutR(b); if (ok(c)) pixelate(x, c); };
-  const cars = objs.filter(q => q.c !== 0), people = objs.filter(q => q.c === 0);
-  put(R); cars.forEach(q => hide(clipBox(q.b, W, H, .05))); put(tb);
-  cars.forEach(q => { const w = Math.min(q.b[2], tb[2]) - Math.max(q.b[0], tb[0]); if (w > 0 && w < tw*.25) hide([Math.max(q.b[0],tb[0]), Math.max(q.b[1],tb[1]), Math.min(q.b[2],tb[2]), Math.min(q.b[3],tb[3])]); });
-  if (target.c === 2) hide([tb[0]+tw*.1, tb[1], tb[2]-tw*.1, tb[1]+th*.4]);                    // กระจกรถ: ไม่ให้เห็นหน้าคนในรถ
-  people.forEach(q => { const h = q.b[3]-q.b[1], w = q.b[2]-q.b[0]; hide(target.c === 3 && iou(q.b, target.b) > .05 ? [q.b[0]-w*.1, q.b[1]-h*.08, q.b[2]+w*.1, q.b[1]+h*.42] : [q.b[0], q.b[1]-h*.05, q.b[2], q.b[3]]); });
-  // ป้ายทะเบียนไม่ต้องปิด (29 ธ.ค. 2026 เจ้าของปรึกษาทนายแล้ว) รถคันอื่นใน R ยังถูกเบลอทั้งคันเพราะกระจกและคนขี่ ส่วนคนยังเบลอตามเดิม
+  const W = src.width, H = src.height, out = canvas(W, H), x = g2(out); x.drawImage(src, 0, 0);
+  objs.filter(q => q.c === 0).forEach(q => {
+    const w = q.b[2]-q.b[0], h = q.b[3]-q.b[1];                   // ช่วงบน 35% ของกรอบคน ครอบหัวทั้งคนยืนและคนนั่งขี่รถ
+    const b = [Math.max(0, q.b[0]-w*.15), Math.max(0, q.b[1]-h*.05), Math.min(W, q.b[2]+w*.15), Math.min(H, q.b[1]+h*.35)].map(Math.round);
+    pixelate(x, b, 3);                                              // 3x3 ช่อง หยาบพอจะจำหน้าไม่ได้แม้คนอยู่ใกล้
+  });
   return out;
 }
 function guessColor(c) {
