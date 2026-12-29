@@ -172,7 +172,8 @@ const here = () => {
   return {...pos, t:Date.now(), lat:pos.lat + d*Math.cos(a)/111320, lon:pos.lon + d*Math.sin(a)/(111320*Math.cos(pos.lat*Math.PI/180)), acc:pos.acc + d*.2, moved:Math.round(d)};
 };
 const gpsText = p => p ? `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)} (±${Math.round(p.acc)} ม.)` : 'ไม่มีพิกัด';
-const mapUrl = p => p ? `https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lon.toFixed(6)}` : '';
+// ลิงก์แบบทางการของ Google Maps (api=1) เปิดหมุดได้ทั้งในเบราว์เซอร์และแอป Maps บนมือถือ
+const mapUrl = p => p ? `https://www.google.com/maps/search/?api=1&query=${p.lat.toFixed(6)}%2C${p.lon.toFixed(6)}` : '';
 const dirText = p => p && p.head != null && p.speed > 2 ? `มุ่งหน้าทิศ${DIR[Math.round(p.head/45)%8]}` : '';
 let gpsOn = false;
 function startGps() {            // ถามซ้ำทุก 4 วินาทีด้วย เพราะตอนรถจอดบางเครื่องไม่ส่งพิกัดใหม่
