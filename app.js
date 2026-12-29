@@ -73,6 +73,7 @@ async function detectObjects(img) {
     if (c < 0 && d[4*n+i] > .15) { c = 0; s = d[4*n+i]; }       // คน: จับไวกว่ารถ เพื่อเบลอให้ครบ
     if (c < 0) continue;
     const x = d[i], y = d[n+i], w = d[2*n+i], h = d[3*n+i], f = (q, off) => (q-off)/p.r;
+    if (c !== 0 && f(y-h/2, p.dy) > .7*img.height && w/p.r > .4*img.width) continue;   // ฝากระโปรงหรือคอนโซลรถเราเอง (29 ธ.ค. ถูกนับเป็นรถคันหน้าแล้วส่ง AI หลายเรื่อง)
     L.push({c, s, b:[Math.max(0,f(x-w/2,p.dx)), Math.max(0,f(y-h/2,p.dy)), Math.min(img.width,f(x+w/2,p.dx)), Math.min(img.height,f(y+h/2,p.dy))]});
   }
   L.sort((a, b) => b.s - a.s);
@@ -437,6 +438,9 @@ async function step() {
     side.filter(t => t.walk !== 0).sort((a, b) => (b.b[2]-b.b[0]) - (a.b[2]-a.b[0])).slice(0, 2).forEach(t => look.add(t));
     tracks.filter(t => t.seen === now && (t.c === 7 || t.c === 5) && t.b[2]-t.b[0] > .12*W).slice(0, 2).forEach(t => look.add(t));
   }
+  // ภาพหลักฐาน: ระหว่างรอ ถ้ารถเป้าหมายใหญ่ขึ้น (เข้าใกล้) และยังอยู่ในภาพทั้งคัน ใช้ภาพนี้แทน (29 ธ.ค. รถบนทางเท้าถูกเก็บตอนยังไกล เหลือกว้างแค่ 300 จุด)
+  pending.forEach(e => { const b = e.t.b; if (e.t.seen !== now || b[2]-b[0] < 1.15*(e.box[2]-e.box[0]) || b[0] < 5 || b[2] > W-5 || b[3] > H-5) return;
+    const c = canvas(W, H); g2(c).drawImage(frame, 0, 0); Object.assign(e, {img:c, box:b.slice(), c:e.t.c, rest:objs.filter(q => q.t !== e.t).map(q => ({b:q.b, c:q.c}))}); });
   for (const t of look) {
     await lookPlate(frame, t, objs, now);
     // เห็นด้านข้างรถบรรทุก: ถามเรื่องล็อกตู้ 1 ครั้งต่อคัน ถ้าเคยถามจากท้ายรถแล้ว รับเฉพาะเรื่องล็อก
