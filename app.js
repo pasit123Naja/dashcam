@@ -433,6 +433,8 @@ async function step() {
       for (const t of side) { const [sw, rd] = f(t.b); t.walk = sw > .6 && rd < .25 ? (t.walk || 0) + 1 : 0; }
     }
     tracks.filter(t => t.walk > 0 && t.seen === now).slice(0, 2).forEach(t => look.add(t));
+    // รถริมทาง: เริ่มหาป้ายตั้งแต่ตอนเข้าใกล้ ไม่รอให้ยืนยันว่าอยู่บนทางเท้าก่อน (29 ธ.ค. เคสทางเท้าไม่พบป้ายทุกเรื่อง เพราะเริ่มหาช้าจนรถผ่านไปแล้ว)
+    side.filter(t => t.walk !== 0).sort((a, b) => (b.b[2]-b.b[0]) - (a.b[2]-a.b[0])).slice(0, 2).forEach(t => look.add(t));
     tracks.filter(t => t.seen === now && (t.c === 7 || t.c === 5) && t.b[2]-t.b[0] > .12*W).slice(0, 2).forEach(t => look.add(t));
   }
   for (const t of look) {
