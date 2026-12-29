@@ -351,7 +351,9 @@ function mainCar(W) {
 }
 async function lookPlate(img, t, objs, now) {
   const cb = clipBox(t.b, img.width, img.height, .03); if (sideOn(t.c, t.b)) return; if (cb[2]-cb[0] < 40 || cb[3]-cb[1] < 40) return;
-  const others = objs.filter(q => q.t && q.t !== t).map(q => q.b), P = (await detectPlates(img, cb)).filter(p => owns(p.b, t.b, others)).sort((a, b) => b.s-a.s)[0];
+  // หาป้ายเฉพาะครึ่งล่างของรถ ป้ายจึงใหญ่ขึ้นในภาพ 384 จุด (29 ธ.ค. ทดสอบภาพจริงรถบรรทุก 9 คัน: ทั้งคันเจอ 3, ครึ่งล่างเจอ 6)
+  const low = [cb[0], Math.round(cb[1] + (cb[3]-cb[1])*.45), cb[2], cb[3]];
+  const others = objs.filter(q => q.t && q.t !== t).map(q => q.b), P = (await detectPlates(img, low)).filter(p => owns(p.b, t.b, others)).sort((a, b) => b.s-a.s)[0];
   t.looks = t.looks.filter(l => now - l.t < 20000); const look = {t:now, found:!!P, faded:false}; t.looks.push(look);
   if (!t.car || now - t.car.t > PRE || cb[2]-cb[0] > t.car.c.width) t.car = {t:now, c:crop(img, cb), p:here()};
   if (P) {
