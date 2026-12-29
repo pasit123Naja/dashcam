@@ -163,7 +163,14 @@ function toJpeg(c, t, p) {
 
 // ---------- GPS ----------
 const DIR = ['เหนือ','ตะวันออกเฉียงเหนือ','ตะวันออก','ตะวันออกเฉียงใต้','ใต้','ตะวันตกเฉียงใต้','ตะวันตก','ตะวันตกเฉียงเหนือ'];
-const here = () => pos && Date.now() - pos.t < 10000 ? pos : null;
+// พิกัดล่าสุดอาจเก่าหลายวินาที (เครื่องยุ่งกับ AI จึงได้พิกัดช้า) ที่ 60 กม./ชม. 5 วินาทีคือ 80 เมตร จึงเลื่อนพิกัดไปตามความเร็วและทิศ
+// 29 ธ.ค. เจ้าของเอาพิกัดในชีตไปหาแล้วไม่ตรงจุดจริง
+const here = () => {
+  if (!pos) return null; const dt = (Date.now() - pos.t)/1000; if (dt > 10) return null;
+  if (!(pos.speed > 2) || pos.head == null || isNaN(pos.head) || dt < .3) return pos;
+  const d = pos.speed*dt, a = pos.head*Math.PI/180;
+  return {...pos, t:Date.now(), lat:pos.lat + d*Math.cos(a)/111320, lon:pos.lon + d*Math.sin(a)/(111320*Math.cos(pos.lat*Math.PI/180)), acc:pos.acc + d*.2, moved:Math.round(d)};
+};
 const gpsText = p => p ? `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)} (±${Math.round(p.acc)} ม.)` : 'ไม่มีพิกัด';
 const mapUrl = p => p ? `https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lon.toFixed(6)}` : '';
 const dirText = p => p && p.head != null && p.speed > 2 ? `มุ่งหน้าทิศ${DIR[Math.round(p.head/45)%8]}` : '';
@@ -290,7 +297,7 @@ async function clipWork() {
 setInterval(clipWork, 45000);
 // สถานะทุก 10 นาทีขณะทำงาน ลงแท็บ Error Log ไว้ปรับจูน (ตัวเลขเทคนิคเท่านั้น ไม่มีภาพ ทะเบียน หรือพิกัด)
 setInterval(() => { if (!running) return; const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
-  logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), ms: {draw: Math.round(ms.draw), det: Math.round(ms.det), all: Math.round(ms.all)}, engine, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
+  logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), ms: {draw: Math.round(ms.draw), det: Math.round(ms.det), all: Math.round(ms.all)}, engine, gpsAge: pos ? Math.round((Date.now() - pos.t)/1000) : null, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
 async function judge(k, it) {
   const r = await post({judge:true, event:it.event, kase:it.cand ? '' : it.kase, hint:it.hint, imgs:it.imgs});
   setAi(r.ai); let items = [], name = it.event;
@@ -302,7 +309,8 @@ async function judge(k, it) {
       // ป้ายส่งให้ AI อ่านเฉพาะเมื่อพบความผิดแล้วเท่านั้น
       const read = hit && it.plate ? await post({read:true, imgs:[it.plate]}).then(x => x.read || '', () => '') : '';
       items = it.then.map(i => ({...i, event:name}));
-      Object.assign(items.find(i => i.row).row, {'รหัส':name, 'ประเภท':CASES[kase], 'หน่วยงาน':AGENCY(kase), 'AI อ่านให้':[read, r.vehicle].filter(Boolean).join(' / '),
+      Object.assign(items.find(i => i.row).row, {'รหัส':name, 'ประเภท':CASES[kase], 'หน่วยงาน':AGENCY(kase), 'AI อ่านให้':[read, r.vehicle].filter(Boolean).join(' / '), 'ยี่ห้อ':r.make || '', 'รุ่น':r.model || '',
+        ...(r.color ? {'สีรถ (AI ประมาณ)':r.color} : {}),      // สีจาก Gemini แม่นกว่าค่าพิกเซล ใช้ค่าพิกเซลเมื่อ Gemini ไม่แน่ใจ
         'เหตุผลของ AI':hit ? r.hits.map(h => `${CASES[h.case]} ${Math.round(h.confidence*100)}%: ${h.reason}`).join(' | ') : 'AI ไม่เห็นความผิดชัดเจน ให้ตรวจละเอียด', ...(it.must ? {} : {'ที่มา':'AI คัดและอ่านภาพ'})});
     }
   }
@@ -435,7 +443,7 @@ async function step() {
   }
   // ภาพหลักฐาน: ระหว่างรอ ถ้ารถเป้าหมายใหญ่ขึ้น (เข้าใกล้) และยังอยู่ในภาพทั้งคัน ใช้ภาพนี้แทน (29 ธ.ค. รถบนทางเท้าถูกเก็บตอนยังไกล เหลือกว้างแค่ 300 จุด)
   pending.forEach(e => { const b = e.t.b; if (e.t.seen !== now || b[2]-b[0] < 1.15*(e.box[2]-e.box[0]) || b[0] < 5 || b[2] > W-5 || b[3] > H-5) return;
-    const c = canvas(W, H); g2(c).drawImage(frame, 0, 0); Object.assign(e, {img:c, box:b.slice(), c:e.t.c, rest:objs.filter(q => q.t !== e.t).map(q => ({b:q.b, c:q.c}))}); });
+    const c = canvas(W, H); g2(c).drawImage(frame, 0, 0); Object.assign(e, {img:c, box:b.slice(), c:e.t.c, p:here() || e.p, rest:objs.filter(q => q.t !== e.t).map(q => ({b:q.b, c:q.c}))}); });
   for (const t of look) {
     await lookPlate(frame, t, objs, now);
     // เห็นด้านข้างรถบรรทุก: ถามเรื่องล็อกตู้ 1 ครั้งต่อคัน ถ้าเคยถามจากท้ายรถแล้ว รับเฉพาะเรื่องล็อก
