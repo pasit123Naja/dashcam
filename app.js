@@ -309,10 +309,13 @@ let lockWins = [];
 
 // ---------- ภาพตรวจสอบ (ช่วงทดสอบ) ----------
 // เจ้าของสั่ง 30 ธ.ค.: ส่งภาพถนนที่เบลอหน้าแล้วขึ้น Drive เอง ไว้ดูว่าแอปพลาดคันไหน ภาพเต็มเฟรมทุก 10 วินาที Drive ลบหลัง 3 วัน
-// ขณะขับถ่ายสด ส่วนวิดีโอที่ยังไม่มีภาพ (เช่น ก่อนมีรุ่นนี้ หรือเน็ตหลุด) ดึงย้อนหลังตอนรถจอด เสียบชาร์จ และต่อ Wi-Fi
+// ขณะขับถ่ายสด ส่วนวิดีโอที่ยังไม่มีภาพ (เช่น ก่อนมีรุ่นนี้ หรือเน็ตหลุด) ดึงย้อนหลังตอนพักกล้องแล้ว (จอดเกิน 15 นาที) เสียบชาร์จ และต่อ Wi-Fi
+// v28 ดึงพร้อมกล้อง 4K และ AI สด เครื่องร้อนมากใน 8 นาที (30 ธ.ค.) จึงห้ามทำพร้อมกล้อง และเอาเฉพาะ 6:00-18:00 เพราะภาพกลางคืนมืดจนใช้ตรวจไม่ได้
 // ภาพไม่เข้าคิวหลักฐาน ส่งไม่ได้ก็ทิ้งได้ ถ้าหาคนไม่สำเร็จจะไม่ส่ง (PDPA)
 const SHOT_MS = 10000, SHOT_BACK = 36*3600e3; let shots = [], shotAt = 0, shotBusy = false, backBusy = false, shotSeen = new Set(), shotN = {live:0, back:0, same:0, err:0}, shotWait = '';
 try { shotSeen = new Set(JSON.parse(localStorage.shotSeen || '[]')); } catch {}
+let shotDay = t => { const h = new Date(t).getHours(); return h >= 6 && h < 18; };
+const shotLeft = () => loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK && shotDay(x.t0));
 const markShot = n => { shotSeen.add(n); localStorage.shotSeen = JSON.stringify([...shotSeen].slice(-4000)); };
 async function shotOf(img, people) {
   const r = await redact(img, null, [...people, ...await zoomPeople(img)]), k = Math.min(1, 1280/r.width), c = canvas(r.width*k, r.height*k); g2(c).drawImage(r, 0, 0, c.width, c.height); r.width = 1;
@@ -321,7 +324,7 @@ async function shotOf(img, people) {
 // บันทึกว่าแอปเห็นรถอะไรบ้าง: ชนิด คะแนน กรอบ (% ของภาพ) เลขคัน และส่ง AI ไปแล้วหรือยัง
 const shotNote = (objs, W, H) => objs.filter(q => q.t).slice(0, 15).map(q => `${q.c}/${Math.round(q.s*100)}@${[q.b[0]/W, q.b[1]/H, q.b[2]/W, q.b[3]/H].map(z => Math.round(z*100)).join(',')}#${q.t.id}${q.t.asked || q.t.plateSent ? '*' : ''}`).join(' ');
 async function liveShot(img, objs, now) {
-  if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !still || stillFor(now) > 120000) return; shotAt = now;
+  if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !shotDay(now) || !still || stillFor(now) > 120000) return; shotAt = now;
   shots.push({t:now, data:await shotOf(img, objs), note:shotNote(objs, img.width, img.height)}); shots = shots.slice(-36); if (shots.length >= 6) sendShots();
 }
 async function sendShots() {
@@ -331,33 +334,33 @@ async function sendShots() {
   catch (e) { if (e.name !== 'TypeError' && e.name !== 'AbortError') { shotN.err++; logErr('ภาพตรวจ', e); } }
   shotBusy = false;
 }
-const calm = () => { const t = navigator.connection?.type; return document.hidden || !cfg.shots || !cfg.url || !cfg.key || !vehicle || !battery?.charging || still && stillFor(Date.now()) < 120000 ? 'รอจอดและชาร์จ' : t && t !== 'wifi' && t !== 'ethernet' ? 'รอ Wi-Fi' : ''; };
+const calm = () => { const t = navigator.connection?.type; return document.hidden || !cfg.shots || !cfg.url || !cfg.key || !vehicle || !battery?.charging || !parked || running ? 'รอพักกล้องและชาร์จ' : t && t !== 'wifi' && t !== 'ethernet' ? 'รอ Wi-Fi' : ''; };
 async function backShots() {
-  if (backBusy || calm()) return; backBusy = true; let prev = null, out = [], names = [], el = null;
+  if (backBusy || calm()) return; backBusy = true; let prev = null, cool = 1e9, out = [], names = [], el = null;
   const send = async () => { if (out.length) { await post({shots:out}); shotN.back += out.length; } names.forEach(markShot); out = []; names = []; };
   try {
     const d = await loopDir();
-    for (const s of loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK).sort((a, b) => b.t0-a.t0)) {
+    for (const s of shotLeft().sort((a, b) => b.t0-a.t0)) {
       if (calm()) break;
-      let bad = false; el = document.createElement('video'); el.muted = el.playsInline = true; el.preload = 'auto';
+      let bad = false, hot = false; const w0 = performance.now(); el = document.createElement('video'); el.muted = el.playsInline = true; el.preload = 'auto';
       try {
         const ready = once(el, 'loadeddata'); el.src = URL.createObjectURL(await (await d.getFileHandle(s.n)).getFile()); await within(ready, 10000, 'เปิดวิดีโอไม่ได้');
         const at = Math.min(5, (s.t1-s.t0)/2000), ok = once(el, 'seeked'); el.currentTime = at; await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้');
         const tiny = canvas(32, 18), f = canvas(el.videoWidth, el.videoHeight); g2(f).drawImage(el, 0, 0); g2(tiny).drawImage(f, 0, 0, 32, 18); const p = g2(tiny).getImageData(0, 0, 32, 18).data;
         const same = prev && p.reduce((a, z, i) => a + Math.abs(z - prev[i]), 0)/p.length < 2; prev = p;       // ภาพแทบเหมือนเดิม = รถจอด ไม่ต้องส่ง
-        if (same) shotN.same++; else { const o = await detectObjects(f); out.push({name:idTime(s.t0 + at*1000), data:await shotOf(f, o), note:'ย้อนหลัง'}); }
+        if (same) shotN.same++; else { const d0 = performance.now(), o = await detectObjects(f), dt = performance.now() - d0; hot = dt > 1.6*cool; cool = Math.min(cool, dt); out.push({name:idTime(s.t0 + at*1000), data:await shotOf(f, o), note:'ย้อนหลัง'}); }
         f.width = 1;
       } catch (e) { bad = true; shotN.err++; logErr('ภาพย้อนหลัง', e); }
       finally { URL.revokeObjectURL(el.src); el.removeAttribute('src'); el.load(); }
       names.push(s.n); if (bad || out.length >= 6 || names.length >= 30) await send();
-      await new Promise(r => setTimeout(r, 300));
+      await new Promise(r => setTimeout(r, hot ? 60000 : Math.max(1000, 2*(performance.now() - w0))));      // พัก 2 เท่าของเวลาที่ทำ ถ้า AI ช้าลงมาก (น่าจะร้อน) พัก 1 นาที
     }
     await send();
   } catch (e) { if (e.name !== 'TypeError' && e.name !== 'AbortError') logErr('ภาพย้อนหลัง', e); }
   backBusy = false;
 }
 setInterval(() => { sendShots(); backShots(); }, 30000);
-setInterval(() => { const w = calm(); if (shotN.live + shotN.back + shotN.same + shotN.err || w !== shotWait) { const n = loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK).length; if (cfg.shots) logErr('ภาพตรวจ', JSON.stringify({...shotN, left:n, wait:w})); } shotWait = w; shotN = {live:0, back:0, same:0, err:0}; }, 600000);
+setInterval(() => { const w = calm(); if (shotN.live + shotN.back + shotN.same + shotN.err || w !== shotWait) { const n = shotLeft().length; if (cfg.shots) logErr('ภาพตรวจ', JSON.stringify({...shotN, left:n, wait:w})); } shotWait = w; shotN = {live:0, back:0, same:0, err:0}; }, 600000);
 function lockAround(a, b) { lockWins = lockWins.filter(w => w[1] > Date.now() - 60000); lockWins.push([a, b]); loopIdx.filter(x => x.t1 > a && x.t0 < b).forEach(x => locks.add(x.n)); saveLocks(); }
 
 // แรงกระแทก หรือกดเก็บเอง: ล็อกคลิปในเครื่อง และส่งช่วงนั้นขึ้น Drive
