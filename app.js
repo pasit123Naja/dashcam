@@ -38,10 +38,26 @@ async function sendLog() {
   await post({log:todo.map(({at, where, msg, n}) => ({at, where, msg, n}))}); todo.forEach(x => x.sent = true); localStorage.errlog = JSON.stringify(errLog);
 }
 
+// ---------- วัดแบตและความร้อน ----------
+// เว็บอ่านอุณหภูมิเครื่องไม่ได้ จึงวัดทางอ้อม: งานขนาดเท่าเดิมแต่ใช้เวลานานขึ้น (min) = เครื่องลดความเร็วลง ซึ่งมักเกิดจากความร้อน
+let heat = null, pressure = '';
+const heatNew = () => ({t:Date.now(), batt:battery?.level, plug:!!battery?.charging, mixed:false, on:0, busy:0, dim:0, m:{}});
+const heatAdd = (k, d) => { if (!heat) return; const q = heat.m[k] ||= [0, 0, 1e9]; q[0]++; q[1] += d; q[2] = Math.min(q[2], d); };
+function heatLoop(busy, all) { if (!heat) return; heat.on += all; heat.busy += busy; if ($('dim').style.display === 'flex') heat.dim += all; if (!!battery?.charging !== heat.plug) heat.mixed = true; }
+function heatLog() {                         // ชนิดงาน: [ครั้ง, เฉลี่ย ms, เร็วสุด ms, % ของเวลาทั้งหมด]
+  const h = heat; heat = heatNew(); if (!h || h.on < 1000) return;
+  const mins = (Date.now() - h.t)/60000, pct = x => Math.round(100*x/h.on), m = {};
+  for (const [k, q] of Object.entries(h.m)) m[k] = [q[0], Math.round(q[1]/q[0]), Math.round(q[2]), pct(q[1])];
+  const b = h.batt != null && battery ? [Math.round(h.batt*100), Math.round(battery.level*100)] : null;
+  logErr('แบต/ความร้อน', JSON.stringify({min:+mins.toFixed(1), batt:b, perHour:b && mins >= 5 ? Math.round((b[1]-b[0])*60/mins) : null, plug:h.mixed ? 'สลับ' : h.plug, busy:pct(h.busy), dim:pct(h.dim), ai:m, pressure, up:startedAt ? Math.round((Date.now() - startedAt)/60000) : null}));
+}
+let startedAt = 0;
+try { if (window.PressureObserver) new PressureObserver(r => pressure = r[r.length-1].state).observe('cpu', {sampleInterval:10000})?.catch?.(() => {}); } catch {}
+
 // ---------- AI ----------
 // ONNX บนเว็บรันได้ทีละงาน ถ้าสั่งซ้อนกันจะเกิด "Session mismatch" จึงต่อคิวทุกโมเดล
 let inferQ = Promise.resolve();
-const infer = (s, t) => { const r = inferQ.then(async () => (await s.run({[s.inputNames[0]]: t}))[s.outputNames[0]]); inferQ = r.catch(() => {}); return r; };
+const infer = (s, t) => { const r = inferQ.then(async () => { const t0 = performance.now(), o = (await s.run({[s.inputNames[0]]: t}))[s.outputNames[0]]; heatAdd(s === vehicle ? 'det' : s === plateModel ? 'plate' : 'road', performance.now() - t0); return o; }); inferQ = r.catch(() => {}); return r; };
 async function loadModels() {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = new URL('./', location.href).href;
@@ -297,7 +313,7 @@ async function clipWork() {
 }
 setInterval(clipWork, 45000);
 // สถานะทุก 10 นาทีขณะทำงาน ลงแท็บ Error Log ไว้ปรับจูน (ตัวเลขเทคนิคเท่านั้น ไม่มีภาพ ทะเบียน หรือพิกัด)
-setInterval(() => { if (!running) return; const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
+setInterval(() => { if (!running) return; heatLog(); const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
   logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), ms: {draw: Math.round(ms.draw), det: Math.round(ms.det), all: Math.round(ms.all)}, engine, gpsAge: pos ? Math.round((Date.now() - pos.t)/1000) : null, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
 async function judge(k, it) {
   const r = await post({judge:true, event:it.event, kase:it.cand ? '' : it.kase, hint:it.hint, imgs:it.imgs});
@@ -488,11 +504,12 @@ function draw(main) {
   last.forEach(q => { if (!q.t) return; x.strokeStyle = q.t === main ? '#ff3b3b' : '#4be08a'; x.lineWidth = q.t === main ? 4 : 2; x.strokeRect(q.b[0]*k, q.b[1]*k, (q.b[2]-q.b[0])*k, (q.b[3]-q.b[1])*k); });
 }
 async function loop() {
+  startedAt = Date.now(); heat = heatNew();
   while (running) {
     const t = performance.now();
     try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
     const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(10, FRAME_GAP - dt)));
-    fps = fps*.8 + .2*1000/(performance.now() - t); ms.all = ms.all*.9 + .1*dt;
+    fps = fps*.8 + .2*1000/(performance.now() - t); ms.all = ms.all*.9 + .1*dt; heatLoop(dt, performance.now() - t);
   }
 }
 let why = '';
