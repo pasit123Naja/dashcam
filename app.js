@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const CASES = {smoke:'รถควันดำ', plate:'ป้ายทะเบียนชำรุด/ซีดจาง/ไม่ติดป้าย', cargo:'รถบรรทุกไม่คลุมผ้า/ของล้นหรือไม่รัดกุม', light:'ไฟท้าย/ไฟเบรกผิดปกติ', overhang:'ของยื่นท้ายไม่ติดธงแดง (ทดลอง)', lock:'รถบรรทุกไม่ล็อกตู้คอนเทนเนอร์', sidewalk:'ขับขี่หรือจอดรถบนทางเท้า', redcurb:'จอดรถริมขอบทางขาวแดง (ทดลอง)', impact:'แรงกระแทก', keep:'เก็บคลิปเอง'};
 const AGENCY = k => k === 'sidewalk' ? 'เทศกิจ กทม. หรือเทศบาล' : k === 'overhang' ? 'ยังไม่ยืนยัน (ถาม 1584)' : k === 'redcurb' ? 'ยังไม่ยืนยัน (ถามตำรวจจราจร 1197)' : ['impact','keep'].includes(k) ? '' : 'กรมการขนส่งทางบก 1584';
 const VEH = new Set([2,3,5,7]);
-const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, FADED = 28, FRAME_GAP = 350, REST = .4, PARK_MS = 15*60000;
+const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, FADED = 28, FRAME_GAP = 600, REST = .4, PARK_MS = 15*60000;
 const DEF = {url:'', key:'', place:'', zoom:'1', res:'2160', auto:true, clip:true, charge:true, loop:true, gb:'20', shock:true, cand:true, aiOn:false, days:'3', shots:true, pdpa:false};
 let cfg = {...DEF};
 try { cfg = {...DEF, ...JSON.parse(localStorage.cfg || '{}')}; } catch {}
@@ -49,7 +49,7 @@ function heatLog() {                         // ชนิดงาน: [คร�
   const mins = (Date.now() - h.t)/60000, pct = x => Math.round(100*x/h.on), m = {};
   for (const [k, q] of Object.entries(h.m)) m[k] = [q[0], Math.round(q[1]/q[0]), Math.round(q[2]), pct(q[1])];
   const b = h.batt != null && battery ? [Math.round(h.batt*100), Math.round(battery.level*100)] : null;
-  logErr('แบต/ความร้อน', JSON.stringify({min:+mins.toFixed(1), batt:b, perHour:b && mins >= 5 ? Math.round((b[1]-b[0])*60/mins) : null, plug:h.mixed ? 'สลับ' : h.plug, busy:pct(h.busy), dim:pct(h.dim), ai:m, pressure, up:startedAt ? Math.round((Date.now() - startedAt)/60000) : null}));
+  logErr('แบต/ความร้อน', JSON.stringify({min:+mins.toFixed(1), batt:b, perHour:b && mins >= 5 ? Math.round((b[1]-b[0])*60/mins) : null, plug:h.mixed ? 'สลับ' : h.plug, busy:pct(h.busy), dim:pct(h.dim), slow, ai:m, pressure, up:startedAt ? Math.round((Date.now() - startedAt)/60000) : null}));
 }
 let startedAt = 0;
 try { if (window.PressureObserver) new PressureObserver(r => pressure = r[r.length-1].state).observe('cpu', {sampleInterval:10000})?.catch?.(() => {}); } catch {}
@@ -57,17 +57,49 @@ try { if (window.PressureObserver) new PressureObserver(r => pressure = r[r.leng
 // ---------- AI ----------
 // ONNX บนเว็บรันได้ทีละงาน ถ้าสั่งซ้อนกันจะเกิด "Session mismatch" จึงต่อคิวทุกโมเดล
 let inferQ = Promise.resolve();
-const infer = (s, t) => { const r = inferQ.then(async () => { const t0 = performance.now(), o = (await s.run({[s.inputNames[0]]: t}))[s.outputNames[0]]; heatAdd(s === vehicle ? 'det' : s === plateModel ? 'plate' : 'road', performance.now() - t0); return o; }); inferQ = r.catch(() => {}); return r; };
+const mdl = k => k === 'det' ? vehicle : k === 'plate' ? plateModel : roadModel, setMdl = (k, v) => k === 'det' ? vehicle = v : k === 'plate' ? plateModel = v : roadModel = v;
+const MODEL = {det:['vehicle.onnx', 640], plate:['plate.onnx', 384], road:['road.onnx', 640]}, onGpu = {}, shadow = {};
+const make = (k, ep) => ort.InferenceSession.create(MODEL[k][0], {executionProviders:[ep]}), runOn = async (s, t) => (await s.run({[s.inputNames[0]]: t}))[s.outputNames[0]];
+const setEngine = () => { const c = Object.keys(MODEL).filter(k => !onGpu[k]); engine = !c.length ? 'GPU' : c.length === 3 ? 'CPU' : 'GPU, CPU:' + c.join('+'); };
+async function toCpu(k, why) { logErr('GPU ' + k, 'กลับไปใช้ CPU: ' + why); const old = mdl(k), c = shadow[k]?.s || await make(k, 'wasm'); delete shadow[k]; setMdl(k, c); onGpu[k] = false; setEngine(); old.release?.().catch(() => {}); }
+const infer = (s, t) => { const k = s === vehicle ? 'det' : s === plateModel ? 'plate' : 'road', r = inferQ.then(async () => {
+  const t0 = performance.now(); let o;
+  try { o = await runOn(mdl(k), t); } catch (e) { if (!onGpu[k]) throw e; await toCpu(k, e.message); return runOn(mdl(k), t); }      // GPU ล่มกลางทาง ใช้ CPU ต่อ ไม่ต้องหยุด
+  const d = performance.now() - t0; heatAdd(k, d); if (k === 'det') pace(d);
+  return shadow[k] ? await compare(k, t, o, d) : o; }); inferQ = r.catch(() => {}); return r; };
+// GPU แต่ละรุ่นคำนวณไม่เหมือนกัน จึงเทียบกับ CPU ในเครื่องจริงตอนใช้ครั้งแรก (ป้ายต้องมีป้ายให้เทียบ) ผ่านแล้วจำไว้ ไม่ต้องเทียบอีก
+function agree(k, a, b) {
+  if (k === 'road') { let n = 0; for (let i = 0; i < a.length; i++) n += a[i] !== b[i]; return n < a.length*.02; }
+  const rows = d => { const L = []; for (let i = 0; i + 6 < d.length; i += 7) L.push([...d.slice(i+1, i+5), d[i+6]]); return L; }, A = rows(a), B = rows(b);
+  const has = (L, q) => q[4] < .35 || L.some(z => iou(z, q) > .7 && Math.abs(z[4]-q[4]) < .1); return A.every(q => has(B, q)) && B.every(q => has(A, q));
+}
+async function compare(k, t, o, d) {
+  const h = shadow[k], t0 = performance.now(), c = await runOn(h.s, t); h.cpu += performance.now() - t0; h.gpu += d; h.n++;
+  if (!agree(k, c.data, o.data)) { await toCpu(k, 'ผลไม่ตรงกับ CPU'); return c; }
+  if (k === 'road' || c.data.length) h.ok++;
+  if (h.ok >= 3 || h.n >= 40) { delete shadow[k]; h.s.release?.().catch(() => {}); if (h.ok >= 3) localStorage['gpuOk_' + k] = 1; logErr('GPU ' + k, JSON.stringify({ok:h.ok, n:h.n, gpuMs:Math.round(h.gpu/h.n), cpuMs:Math.round(h.cpu/h.n)})); }
+  return o;
+}
+// เครื่องช้าลงเกิน 1.5 เท่าของตอนที่เคยเร็วสุด (น่าจะร้อน) ให้พักนานขึ้น จนกว่าจะกลับมาต่ำกว่า 1.25 เท่า
+let slow = false, detN = 0, detAvg = 0, detBest = +localStorage.detBest || 1e9;
+function pace(d) {
+  detAvg = detN ? detAvg*.97 + .03*d : d; if (++detN < 60) return;
+  if (detAvg < detBest) { detBest = detAvg; if (detN % 50 === 0) localStorage.detBest = detBest.toFixed(1); }
+  const was = slow; slow = detAvg > detBest*(slow ? 1.25 : 1.5); if (was !== slow) logErr('ชะลอ', JSON.stringify({on:slow, avg:Math.round(detAvg), best:Math.round(detBest)}));
+}
 async function loadModels() {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = new URL('./', location.href).href;
-  try {
-    if (!navigator.gpu) throw 0;
-    vehicle = await ort.InferenceSession.create('vehicle.onnx', {executionProviders:['webgpu']});
-    engine = 'GPU';
-  } catch { vehicle = await ort.InferenceSession.create('vehicle.onnx', {executionProviders:['wasm']}); engine = 'CPU'; }
-  plateModel = await ort.InferenceSession.create('plate.onnx', {executionProviders:['wasm']});
-  roadModel = await ort.InferenceSession.create('road.onnx', {executionProviders:['wasm']});
+  for (const k of Object.keys(MODEL)) {
+    if (mdl(k)) continue; onGpu[k] = false;
+    if (navigator.gpu) try {
+      const s = await make(k, 'webgpu'), n = MODEL[k][1]; await runOn(s, new ort.Tensor('float32', new Float32Array(3*n*n), [1,3,n,n]));      // รันเปล่า 1 ครั้งให้ GPU เตรียมตัว และรู้เลยว่าใช้ได้ไหม
+      if (k !== 'det' && !localStorage['gpuOk_' + k]) shadow[k] = {s:await make(k, 'wasm'), n:0, ok:0, cpu:0, gpu:0};
+      setMdl(k, s); onGpu[k] = true;
+    } catch (e) { delete shadow[k]; logErr('GPU ' + k, e); }
+    if (!mdl(k)) setMdl(k, await make(k, 'wasm'));
+  }
+  setEngine();
 }
 const boxes = {};
 function letterbox(src, sx, sy, sw, sh, n) {
@@ -709,7 +741,7 @@ async function loop() {
     if (clipPause) { await new Promise(r => setTimeout(r, 200)); continue; }
     const t = performance.now();
     try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
-    const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(REST*dt, FRAME_GAP - dt)));      // พักอย่างน้อย 40% ของเวลาที่ใช้ ให้เครื่องคลายร้อน
+    const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max((slow ? 1.2 : REST)*dt, (slow ? 1200 : FRAME_GAP) - dt)));      // พักอย่างน้อย 40% ของเวลาที่ใช้ ให้เครื่องคลายร้อน
     fps = fps*.8 + .2*1000/(performance.now() - t); ms.all = ms.all*.9 + .1*dt; heatLoop(dt, performance.now() - t);
   }
 }
