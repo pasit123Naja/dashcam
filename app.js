@@ -144,12 +144,13 @@ function pixelate(x, b, n = 8) {
 // เบลอได้เฉพาะคนที่ AI ในเครื่องมองเห็น คนที่เล็กมากหรืออยู่หลังกระจกรถจะไม่ถูกเบลอ
 async function redact(src, target, objs) {
   const W = src.width, H = src.height, out = canvas(W, H), x = g2(out); x.drawImage(src, 0, 0);
-  objs.filter(q => q.c === 0).forEach(q => {
-    const w = q.b[2]-q.b[0], h = q.b[3]-q.b[1];                   // ช่วงบน 35% ของกรอบคน ครอบหัวทั้งคนยืนและคนนั่งขี่รถ
-    const b = [Math.max(0, q.b[0]-w*.15), Math.max(0, q.b[1]-h*.05), Math.min(W, q.b[2]+w*.15), Math.min(H, q.b[1]+h*.35)].map(Math.round);
-    pixelate(x, b, 3);                                              // 3x3 ช่อง หยาบพอจะจำหน้าไม่ได้แม้คนอยู่ใกล้
-  });
+  objs.filter(q => q.c === 0).forEach(q => blurHead(x, q.b, W, H));
   return out;
+}
+function blurHead(x, p, W, H, k = 0) {                             // k = ขยายกรอบเผื่อคนขยับ (ใช้ในคลิป)
+  const w = p[2]-p[0], h = p[3]-p[1];                               // ช่วงบน 35% ของกรอบคน ครอบหัวทั้งคนยืนและคนนั่งขี่รถ
+  const b = [Math.max(0, p[0]-w*(.15+k)), Math.max(0, p[1]-h*(.05+k)), Math.min(W, p[2]+w*(.15+k)), Math.min(H, p[1]+h*(.35+k))].map(Math.round);
+  pixelate(x, b, 3);                                                // 3x3 ช่อง หยาบพอจะจำหน้าไม่ได้แม้คนอยู่ใกล้
 }
 function guessColor(c) {
   const X = Math.round(c.width*.12), Y = Math.round(c.height*.42), w = Math.max(1, Math.round(c.width*.76)), h = Math.max(1, Math.round(c.height*.43));
@@ -296,15 +297,75 @@ async function safeClip(seq, id, p) {
   await new Promise(ok => setTimeout(ok, 400)); r.stop(); await end; c.width = 1;
   return {blob:new Blob(parts, {type:mime.split(';')[0]}), mime:mime.split(';')[0], file:mime.includes('mp4') ? 'clip.mp4' : 'clip.webm'};
 }
+// คลิปลื่นจากวิดีโอบันทึกวน (30 ธ.ค. คลิปเดิมต่อจากภาพที่ AI ตรวจ ได้แค่ 4 ภาพใน 9 วินาที ใช้เป็นหลักฐานไม่ได้)
+// รอบแรกหาคนทุก 0.25 วินาทีในวิดีโอ รอบสองเล่นวิดีโอแล้วเบลอหัวคนทุกเฟรมก่อนอัดใหม่ ระหว่างรอบสองพัก AI ไว้ ภาพจะได้ไม่กระตุก
+// ถ้าหาคนไม่สำเร็จแม้ช่วงเดียว จะไม่ส่งคลิปนี้ (PDPA)
+const STEP = .25; let clipPause = false;
+const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(new Error('คลิป: ' + what)), ms))]).finally(() => clearTimeout(t)); };
+const once = (e, n) => new Promise(ok => e.addEventListener(n, ok, {once:true}));
+// กรอบคน ณ เวลา t: คนที่จับคู่ได้ระหว่างสองจุดให้เลื่อนตามจริง คนที่จับคู่ไม่ได้เบลอไว้ทั้งช่วง
+function peopleAt(S, t) {
+  const i = Math.max(0, S.findLastIndex(s => s.t <= t)), a = S[i], b = S[i+1]; if (!b) return a.p;
+  const k = Math.min(1, Math.max(0, (t-a.t)/(b.t-a.t))), used = new Set(), out = [], mid = q => [(q[0]+q[2])/2, (q[1]+q[3])/2];
+  for (const p of a.p) {
+    let m = -1, best = 1.5; b.p.forEach((q, j) => { if (used.has(j)) return; const [x, y] = mid(p), [u, v] = mid(q), d = Math.hypot(x-u, y-v)/Math.max(p[2]-p[0], q[2]-q[0], (p[3]-p[1])/2); if (d < best) { best = d; m = j; } });
+    if (m < 0) out.push(p); else { used.add(m); out.push(p.map((z, n) => z + (b.p[m][n]-z)*k)); }
+  }
+  b.p.forEach((q, j) => used.has(j) || out.push(q)); return out;
+}
+async function smoothClip(j) {
+  await loopBusy; const L = loopIdx.filter(x => x.t1 > j.from && x.t0 < j.to).sort((a, b) => a.t0-b.t0); if (!L.length) return null;
+  const mime = ['video/mp4;codecs=avc1.640028','video/mp4;codecs=avc1.42E01F','video/mp4','video/webm;codecs=vp8','video/webm'].find(m => MediaRecorder.isTypeSupported(m)); if (!mime) return null;
+  const d = await loopDir(), parts = []; let at = j.from, made = [], c = null, x = null, r = null, end = null;
+  try {
+    for (const s of L) {                    // เปิดทุกท่อน และหาคนให้ครบก่อนเริ่มอัด
+      const el = document.createElement('video'), t0 = Math.max(at, s.t0), t1 = Math.min(j.to, s.t1); if (t1 - t0 < 200) continue;
+      el.muted = el.playsInline = true; el.preload = 'auto'; el.src = URL.createObjectURL(await (await d.getFileHandle(s.n)).getFile()); const g = {el, t0:s.t0, a:(t0-s.t0)/1000, b:(t1-s.t0)/1000, S:[]}; made.push(g); at = t1;
+      await within(once(el, 'loadeddata'), 10000, 'เปิดวิดีโอไม่ได้'); if (isFinite(el.duration)) g.b = Math.min(g.b, el.duration);
+      const f = canvas(el.videoWidth, el.videoHeight);
+      for (let t = g.a; ; t = Math.min(g.b, t + STEP)) {
+        if (Math.abs(el.currentTime - t) > .001) { const ok = once(el, 'seeked'); el.currentTime = t; await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้'); }
+        g2(f).drawImage(el, 0, 0); g.S.push({t, p:(await detectObjects(f)).filter(q => q.c === 0).map(q => q.b)}); if (t >= g.b - .001) break;
+      }
+      f.width = 1; const ok = once(el, 'seeked'); el.currentTime = Math.max(0, g.a - .001); await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้');
+    }
+    if (!made.length) return null;
+    clipPause = true; await inferQ;
+    const k = Math.min(1, 1920/made[0].el.videoWidth); c = canvas(Math.round(made[0].el.videoWidth*k/2)*2, Math.round(made[0].el.videoHeight*k/2)*2); x = c.getContext('2d'); let n = 0;
+    const paint = (g, t) => {
+      x.drawImage(g.el, 0, 0, c.width, c.height); peopleAt(g.S, t).forEach(p => blurHead(x, p.map(z => z*k), c.width, c.height, .1)); n++;
+      const txt = `${thTime(g.t0 + t*1000)}  GPS ${j.p ? j.p.lat.toFixed(5) + ', ' + j.p.lon.toFixed(5) : 'ไม่มีพิกัด'}`;
+      x.font = '32px system-ui,"Noto Sans Thai",sans-serif'; x.fillStyle = 'rgba(0,0,0,.65)'; x.fillRect(0, c.height-54, x.measureText(txt).width + 32, 54); x.fillStyle = '#fff'; x.fillText(txt, 16, c.height-17);
+    };
+    paint(made[0], made[0].a); r = new MediaRecorder(c.captureStream(30), {mimeType:mime, videoBitsPerSecond:5e6}); end = new Promise(ok => r.onstop = ok); r.ondataavailable = e => e.data.size && parts.push(e.data); r.start();
+    for (const g of made) {
+      if (document.hidden) throw new Error('คลิป: แอปถูกย่อ');
+      if (r.state === 'paused') r.resume();
+      await within(new Promise((ok, no) => {
+        const go = (_, m) => { if (m.mediaTime >= g.b) return ok(); try { paint(g, m.mediaTime); } catch (e) { return no(e); } g.el.requestVideoFrameCallback(go); };
+        g.el.requestVideoFrameCallback(go); g.el.onended = ok; g.el.play().catch(no);
+      }), (g.b-g.a)*2000 + 5000, 'เล่นวิดีโอไม่จบ');
+      g.el.pause(); r.pause();              // ช่วงเปลี่ยนท่อนไม่นับเวลา
+    }
+    r.stop(); await end; logErr('คลิป', JSON.stringify({sec:+made.reduce((a, g) => a + g.b-g.a, 0).toFixed(1), frames:n, parts:made.length, w:c.width}));
+    return {blob:new Blob(parts, {type:mime.split(';')[0]}), mime:mime.split(';')[0], file:mime.includes('mp4') ? 'clip.mp4' : 'clip.webm'};
+  } finally {
+    clipPause = false; if (r && r.state !== 'inactive') r.stop(); made.forEach(g => { URL.revokeObjectURL(g.el.src); g.el.removeAttribute('src'); g.el.load(); }); if (c) c.width = 1;
+  }
+}
 // ภาพและรายการส่งก่อน คลิปทำทีละอันแล้วตามไป จึงไม่กันคิวหลักฐาน
-async function addClip(it, name) { lockAround(it.at - PRE, it.at + POST); if (cfg.clip && it.seq?.length) { await tx('readwrite', s => s.add({seq:it.seq, id:it.id, p:it.p, event:name}), 'c'); clipWork(); } }
-let clipping = false;
+async function addClip(it, name) { lockAround(it.at - PRE, it.at + POST); if (cfg.clip && it.seq?.length) { await tx('readwrite', s => s.add({seq:it.seq, id:it.id, p:it.p, event:name, from:it.at - PRE, to:it.at + POST}), 'c'); clipWork(); } }
+let clipping = false, clipTry = {};
 async function clipWork() {
   if (clipping) return; clipping = true;
   try {
     for (;;) {
       const [k] = await tx('readonly', s => s.getAllKeys(null, 1), 'c'); if (k === undefined) break;
-      const j = await tx('readonly', s => s.get(k), 'c'), c = await safeClip(j.seq, j.id, j.p).catch(e => (logErr('safeClip', e), null));
+      const j = await tx('readonly', s => s.get(k), 'c'), smooth = cfg.loop && j.to;
+      if (smooth && !loopIdx.some(x => x.t1 >= j.to) && running && Date.now() - j.to < 60000) { setTimeout(clipWork, 4000); break; }     // รอท่อนวิดีโอที่ครอบเหตุการณ์เขียนเสร็จ
+      let c = null;
+      if (smooth) try { c = await smoothClip(j); } catch (e) { logErr('smoothClip', e); if ((clipTry[k] = (clipTry[k] || 0) + 1) < 3) { setTimeout(clipWork, 15000); break; } }
+      c ||= await safeClip(j.seq, j.id, j.p).catch(e => (logErr('safeClip', e), null));     // สำรอง: คลิปแบบภาพต่อภาพ
       if (c && await tx('readonly', s => s.count(k), 'c')) { await tx('readwrite', s => s.add({event:j.event, file:c.file, mime:c.mime, blob:c.blob})); flush(); }
       await tx('readwrite', s => s.delete(k), 'c');
     }
@@ -506,6 +567,7 @@ function draw(main) {
 async function loop() {
   startedAt = Date.now(); heat = heatNew();
   while (running) {
+    if (clipPause) { await new Promise(r => setTimeout(r, 200)); continue; }
     const t = performance.now();
     try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
     const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(10, FRAME_GAP - dt)));
