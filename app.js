@@ -339,11 +339,23 @@ async function flush() {
 setInterval(flush, 30000); addEventListener('online', flush);
 
 // ---------- ติดตามรถ ----------
+// มอเตอร์ไซค์กับรถยนต์ห้ามสลับกัน (30 ธ.ค. รถยนต์ขับผ่านหน้ามอเตอร์ไซค์ แล้วป้ายรถยนต์ไปติดกับมอเตอร์ไซค์ 2 เรื่อง)
+const bike = c => c === 3;
+// ป้ายมอเตอร์ไซค์ไทยเป็น 2-3 บรรทัด เกือบจัตุรัส ป้ายที่กว้างกว่าสูงเกิน 1.9 เท่าคือป้ายรถยนต์
+const plateFits = (c, b) => !bike(c) || b[2]-b[0] <= 1.9*(b[3]-b[1]);
+// รถบนทางเท้าคันเดิมที่จุดเดิม: ใน 60 วินาที รถเราขยับไม่เกิน 10 เมตร และกรอบทับที่เดิม ถือว่าคันเดียวกัน
+let walked = [];
+function sameSpot(t, p, now) {
+  walked = walked.filter(e => now - e.at < 60000); walked.forEach(e => { if (e.t.seen === now) e.b = e.t.b.slice(); });
+  const moved = e => !p || !e.p ? 0 : Math.hypot((p.lat - e.p.lat)*111320, (p.lon - e.p.lon)*111320*Math.cos(p.lat*Math.PI/180));
+  if (walked.some(e => e.t !== t && bike(e.c) === bike(t.c) && moved(e) < 10 && iou(e.b, t.b) > .3)) return true;
+  walked.push({t, b:t.b.slice(), c:t.c, p, at:now}); return false;
+}
 function track(objs, now) {
   const pairs = [], used = new Set(), cars = objs.filter(q => VEH.has(q.c));
-  cars.forEach(q => tracks.forEach(t => { const i = iou(q.b, t.b); if (i > .25) pairs.push([i, q, t]); }));
+  cars.forEach(q => tracks.forEach(t => { const i = bike(q.c) === bike(t.c) ? iou(q.b, t.b) : 0; if (i > .25) pairs.push([i, q, t]); }));
   pairs.sort((a, b) => b[0]-a[0]).forEach(([, q, t]) => { if (q.t || used.has(t)) return; q.t = t; used.add(t); t.b = q.b; t.seen = now; });
-  cars.forEach(q => { if (!q.t) { q.t = {id:nextId++, b:q.b, seen:now, plates:[], looks:[], car:null, near:0, first:0}; tracks.push(q.t); } });
+  cars.forEach(q => { if (!q.t) { q.t = {id:nextId++, c:q.c, b:q.b, seen:now, plates:[], looks:[], car:null, near:0, first:0}; tracks.push(q.t); } });
   tracks = tracks.filter(t => now - t.seen < Math.max(700, 2500/Math.max(fps, 1)));
 }
 function mainCar(W) {
@@ -355,7 +367,7 @@ async function lookPlate(img, t, objs, now) {
   const cb = clipBox(t.b, img.width, img.height, .03); if (sideOn(t.c, t.b)) return; if (cb[2]-cb[0] < 40 || cb[3]-cb[1] < 40) return;
   // หาป้ายเฉพาะครึ่งล่างของรถ ป้ายจึงใหญ่ขึ้นในภาพ 384 จุด (29 ธ.ค. ทดสอบภาพจริงรถบรรทุก 9 คัน: ทั้งคันเจอ 3, ครึ่งล่างเจอ 6)
   const low = [cb[0], Math.round(cb[1] + (cb[3]-cb[1])*.45), cb[2], cb[3]];
-  const others = objs.filter(q => q.t && q.t !== t).map(q => q.b), P = (await detectPlates(img, low)).filter(p => owns(p.b, t.b, others)).sort((a, b) => b.s-a.s)[0];
+  const others = objs.filter(q => q.t && q.t !== t).map(q => q.b), P = (await detectPlates(img, low)).filter(p => plateFits(t.c, p.b) && owns(p.b, t.b, others)).sort((a, b) => b.s-a.s)[0];
   t.looks = t.looks.filter(l => now - l.t < 20000); const look = {t:now, found:!!P, faded:false}; t.looks.push(look);
   if (!t.car || now - t.car.t > PRE || cb[2]-cb[0] > t.car.c.width) t.car = {t:now, c:crop(img, cb), p:here()};
   if (P) {
@@ -455,7 +467,7 @@ async function step() {
     }
     if (cfg.cand && !t.asked) {
       t.since ||= now; const wide = t.b[2]-t.b[0], big = (t.c === 7 || t.c === 5) && wide > .12*W, lead = t === main && near(t);
-      if (t.walk >= 2) { t.asked = true; trigger(frame, objs, t, 'sidewalk', 'AI ในเครื่อง: รถอยู่บนทางเท้า', now, {cand:true, local:true, hint:'sidewalk'}); }
+      if (t.walk >= 2) { t.asked = true; if (!sameSpot(t, here(), now)) trigger(frame, objs, t, 'sidewalk', 'AI ในเครื่อง: รถอยู่บนทางเท้า', now, {cand:true, local:true, hint:'sidewalk'}); }
       else if (cfg.aiOn && (big || lead) && now - t.since > 2500) { t.asked = true; trigger(frame, objs, t, big ? 'cargo' : 'light', 'AI คัดรถ', now, {cand:true, hint:big ? 'truck' : 'lead vehicle'}); }
     }
     if (!cfg.auto || !near(t)) continue;
