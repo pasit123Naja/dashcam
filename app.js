@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const CASES = {smoke:'รถควันดำ', plate:'ป้ายทะเบียนชำรุด/ซีดจาง/ไม่ติดป้าย', cargo:'รถบรรทุกไม่คลุมผ้า/ของล้นหรือไม่รัดกุม', light:'ไฟท้าย/ไฟเบรกผิดปกติ', overhang:'ของยื่นท้ายไม่ติดธงแดง (ทดลอง)', lock:'รถบรรทุกไม่ล็อกตู้คอนเทนเนอร์', sidewalk:'ขับขี่หรือจอดรถบนทางเท้า', redcurb:'จอดรถริมขอบทางขาวแดง (ทดลอง)', impact:'แรงกระแทก', keep:'เก็บคลิปเอง'};
 const AGENCY = k => k === 'sidewalk' ? 'เทศกิจ กทม. หรือเทศบาล' : k === 'overhang' ? 'ยังไม่ยืนยัน (ถาม 1584)' : k === 'redcurb' ? 'ยังไม่ยืนยัน (ถามตำรวจจราจร 1197)' : ['impact','keep'].includes(k) ? '' : 'กรมการขนส่งทางบก 1584';
 const VEH = new Set([2,3,5,7]);
-const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, FADED = 28, FRAME_GAP = 200;
+const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, FADED = 28, FRAME_GAP = 350, REST = .4, PARK_MS = 15*60000;
 const DEF = {url:'', key:'', place:'', zoom:'1', res:'2160', auto:true, clip:true, charge:true, loop:true, gb:'20', shock:true, cand:true, aiOn:false, days:'3', pdpa:false};
 let cfg = {...DEF};
 try { cfg = {...DEF, ...JSON.parse(localStorage.cfg || '{}')}; } catch {}
@@ -224,10 +224,35 @@ const dirText = p => p && p.head != null && p.speed > 2 ? `มุ่งหน้
 let gpsOn = false;
 function startGps() {            // ถามซ้ำทุก 4 วินาทีด้วย เพราะตอนรถจอดบางเครื่องไม่ส่งพิกัดใหม่
   if (gpsOn || !navigator.geolocation) return; gpsOn = true;
-  const got = p => pos = {t:p.timestamp || Date.now(), lat:p.coords.latitude, lon:p.coords.longitude, acc:p.coords.accuracy, head:p.coords.heading, speed:p.coords.speed || 0}, opt = {enableHighAccuracy:true, maximumAge:2000, timeout:8000};
+  const got = p => { pos = {t:p.timestamp || Date.now(), lat:p.coords.latitude, lon:p.coords.longitude, acc:p.coords.accuracy, head:p.coords.heading, speed:p.coords.speed || 0}; if (noteMove(pos, Date.now()) && parked) wake(); }, opt = {enableHighAccuracy:true, maximumAge:2000, timeout:8000};
   navigator.geolocation.watchPosition(got, () => {}, opt);
-  setInterval(() => { if (running && (!pos || Date.now() - pos.t > 4000)) navigator.geolocation.getCurrentPosition(got, () => {}, opt); }, 4000);
+  setInterval(() => { if ((running || parked) && (!pos || Date.now() - pos.t > 4000)) navigator.geolocation.getCurrentPosition(got, () => {}, opt); }, 4000);
 }
+
+// ---------- จอดนาน ----------
+// 30 ธ.ค. รถจอดราว 2 ชม. 20 นาทีแต่กล้องและ AI ทำงานตลอด แบตหมดเครื่อง เจ้าของให้หยุดเมื่อจอดเกิน 15 นาที แล้วเริ่มเองเมื่อรถขยับ
+// ขยับ = ความเร็วเกิน 2.5 ม./วิ สองพิกัดติดกัน หรือห่างจากจุดเดิมเกิน 50 ม. และเกินความคลาดเคลื่อนของพิกัด (ในอาคารพิกัดแกว่งเอง)
+let still = null, fast = 0, parked = false, parkedAt = 0, waking = false;
+function noteMove(p, now) {
+  fast = p.speed > 2.5 && p.acc <= 50 ? fast + 1 : 0;
+  const far = still && Math.hypot((p.lat - still.lat)*111320, (p.lon - still.lon)*111320*Math.cos(p.lat*Math.PI/180)) > Math.max(50, p.acc + still.acc);
+  if (!still || fast >= 2 || far) { const first = !still; still = {lat:p.lat, lon:p.lon, acc:p.acc, t:now}; return !first; }
+  if (p.acc < still.acc/2) Object.assign(still, {lat:p.lat, lon:p.lon, acc:p.acc});      // ได้พิกัดแม่นกว่า ใช้เป็นจุดอ้างอิงแทน แต่ไม่เริ่มนับเวลาใหม่
+  return false;
+}
+const stillFor = now => still ? now - still.t : 0;
+const battPct = () => battery ? Math.round(battery.level*100) : null;
+async function park() {
+  parked = true; parkedAt = Date.now(); stop('จอดอยู่ พักกล้องและ AI ไว้ จะเริ่มเองเมื่อรถขยับ'); dim(true); logErr('จอดพัก', JSON.stringify({on:true, batt:battPct()}));
+  lock = await navigator.wakeLock?.request('screen').catch(() => null);      // จอต้องไม่ดับ (ภาพดำ) ไม่อย่างนั้นเว็บถูกพักและเริ่มเองไม่ได้
+}
+async function wake() {
+  if (!parked || waking) return; waking = true;
+  try { await start(); } finally { waking = false; }
+  if (!running && !document.hidden) { parked = true; lock = await navigator.wakeLock?.request('screen').catch(() => null); }       // เปิดกล้องไม่สำเร็จ ลองใหม่ตอนได้พิกัดถัดไปที่รถขยับ
+}
+// จอดจริงต้องมีพิกัดสดยืนยัน ถ้าไม่มี GPS (อุโมงค์ ไม่ได้อนุญาต) ให้ทำงานต่อ
+setInterval(() => { const now = Date.now(); if (running && !starting && pos && now - pos.t < 60000 && stillFor(now) >= PARK_MS) park(); }, 10000);
 
 // ---------- คลิปย้อนหลัง ----------
 let rec = null, segs = [], lastClip = Promise.resolve();
@@ -405,10 +430,12 @@ async function clipWork() {
 }
 setInterval(clipWork, 45000);
 // นับสิ่งที่ถูกคัดออก ไว้ดูว่าเกณฑ์เข้มหรืออ่อนไป: far ไกล/ถูกตัดขอบ, color สีไม่ตรงคันเดิม, weak ไม่มั่นใจว่าเป็นรถ, low รถบรรทุกเตี้ย (กระบะ)
-let cut = {far:0, color:0, weak:0, low:0};
+// made คันใหม่ทั้งหมด, split คันใหม่ที่ทับกรอบคันเก่าเกิน 60% แต่สีต่าง (น่าสงสัยว่าตัดคันเดิมทิ้ง), split60 ในนั้นที่สีต่างไม่เกิน 60
+const cutNew = () => ({far:0, color:0, weak:0, low:0, made:0, split:0, split60:0});
+let cut = cutNew();
 const cutOnce = (t, k) => { if (!t['cut_'+k]) { t['cut_'+k] = true; cut[k]++; } };
 // สถานะทุก 10 นาทีขณะทำงาน ลงแท็บ Error Log ไว้ปรับจูน (ตัวเลขเทคนิคเท่านั้น ไม่มีภาพ ทะเบียน หรือพิกัด)
-setInterval(() => { if (!running) return; heatLog(); logErr('คัดออก', JSON.stringify({...cut, horizon:horizon() && +horizon().toFixed(2)})); cut = {far:0, color:0, weak:0, low:0}; const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
+setInterval(() => { if (!running) return; heatLog(); logErr('คัดออก', JSON.stringify({...cut, horizon:horizon() && +horizon().toFixed(2)})); cut = cutNew(); const g = stream?.getVideoTracks()[0]?.getSettings?.() || {};
   logErr('สถานะ', JSON.stringify({fps: +fps.toFixed(1), ms: {draw: Math.round(ms.draw), det: Math.round(ms.det), all: Math.round(ms.all)}, engine, gpsAge: pos ? Math.round((Date.now() - pos.t)/1000) : null, w: g.width, h: g.height, zoom: g.zoom && +g.zoom.toFixed(2), tracks: tracks.length, waiting, judged, hit: judgeHit, batt: battery ? Math.round(battery.level*100) + (battery.charging ? '+' : '') : '', loop: +(loopSize()/1e9).toFixed(1), loopErr, sendErr, ver: document.querySelector('.ver')?.textContent || ''})); }, 600000);
 async function judge(k, it) {
   const r = await post({judge:true, event:it.event, kase:it.cand ? '' : it.kase, hint:it.hint, imgs:it.imgs});
@@ -463,10 +490,11 @@ function sameSpot(t, p, now) {
   walked.push({t, b:t.b.slice(), c:t.c, p, at:now}); return false;
 }
 function track(objs, now) {
-  const pairs = [], used = new Set(), cars = objs.filter(q => VEH.has(q.c));
-  cars.forEach(q => tracks.forEach(t => { const i = bike(q.c) === bike(t.c) ? iou(q.b, t.b) : 0; if (i <= .25) return; if (colorGap(q.g, t.g) > COLOR_MAX) cut.color++; else pairs.push([i, q, t]); }));
+  const pairs = [], off = [], used = new Set(), cars = objs.filter(q => VEH.has(q.c));
+  cars.forEach(q => tracks.forEach(t => { const i = bike(q.c) === bike(t.c) ? iou(q.b, t.b) : 0; if (i <= .25) return; const g = colorGap(q.g, t.g); if (g > COLOR_MAX) { cut.color++; if (i > .6) off.push([g, q, t]); } else pairs.push([i, q, t]); }));
   pairs.sort((a, b) => b[0]-a[0]).forEach(([, q, t]) => { if (q.t || used.has(t)) return; q.t = t; used.add(t); t.b = q.b; t.seen = now; t.g = q.g; });
-  cars.forEach(q => { if (!q.t) { q.t = {id:nextId++, c:q.c, b:q.b, seen:now, plates:[], looks:[], car:null, near:0, first:0, g:q.g, ws:[]}; tracks.push(q.t); } q.t.s = q.s; q.t.ws = q.t.ws.filter(w => now - w[0] < 4500); q.t.ws.push([now, q.b[2]-q.b[0]]); });
+  off.forEach(([g, q, t]) => { if (q.t || used.has(t)) return; cut.split++; if (g <= 60) cut.split60++; });      // กรอบทับที่เดิมเกิน 60% แต่ถูกตัดเพราะสี: อาจเป็นคันเดิมที่ถูกตัดผิด
+  cars.forEach(q => { if (!q.t) { cut.made++; q.t = {id:nextId++, c:q.c, b:q.b, seen:now, plates:[], looks:[], car:null, near:0, first:0, g:q.g, ws:[]}; tracks.push(q.t); } q.t.s = q.s; q.t.ws = q.t.ws.filter(w => now - w[0] < 4500); q.t.ws.push([now, q.b[2]-q.b[0]]); });
   tracks = tracks.filter(t => now - t.seen < Math.max(700, 2500/Math.max(fps, 1)));
 }
 // รถที่วิ่งไปกับเรา: รถเราเคลื่อนที่ แต่ขนาดในภาพแทบไม่เปลี่ยนนาน 2 วินาที (รถจอดและรถสวนจะใหญ่ขึ้นเร็ว) และไม่ใช่ด้านข้างล้วน
@@ -531,6 +559,7 @@ async function finish(ev) {
     .sort((a, b) => b.score-a.score)[0]; const looks = t.looks.filter(inWin);
   if (why.includes('ซีดจาง') && best && best.contrast >= FADED) return;            // แค่เบลอชั่วขณะ
   if (why.includes('ไม่พบป้าย')) { if (looks.filter(l => l.found).length > .3*looks.length) return; best = null; }
+  if (kase === 'plate' && !ev.must) t.plateSent = true;
   const small = (c, m) => { const k = Math.min(1, m/Math.max(c.width, c.height)), o = canvas(c.width*k, c.height*k); g2(o).drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', .85).split(',')[1]; };
   const name = `${idTime(now)}_${kase}_${t.id}`, W = ev.img.width, H = ev.img.height, tgt = {b:ev.box, c:ev.c}, near = clipBox(ev.box, W, H, .1), about = kase === 'plate' && !ev.cand;
   const scene = await redact(ev.img, tgt, [...ev.rest, ...await zoomPeople(ev.img, [clipBox(ev.box, W, H, .3)])]), forAi = scene;      // ป้ายไม่ต้องปิดแล้ว AI จึงเห็นภาพเดียวกับคน
@@ -573,7 +602,7 @@ async function step() {
   objs.forEach(q => { if (q.t) q.t.c = q.c; });
   if (cfg.cand && waiting < 80) {            // คิวยาวเกินไป (เน็ตหลุดนาน) ให้หยุดคัดเพิ่ม
     const side = tracks.filter(t => t.seen === now && !t.asked && (t.b[2]-t.b[0]) > (t.c === 3 ? .025 : .06)*W && t.b[3] < H*.97);
-    if (side.length && now - roadAt > 1200) {
+    if (side.length && now - roadAt > (side.some(t => t.walk === 1) ? 1000 : 3000)) {      // ปกติดูทุก 3 วิ ถ้าเจอคันน่าสงสัยค่อยดูซ้ำเร็ว
       roadAt = now; const f = await roadMap(frame);
       for (const t of side) { const [sw, rd] = f(t.b); t.walk = sw > .6 && rd < .25 ? (t.walk || 0) + 1 : 0; }
     }
@@ -585,8 +614,10 @@ async function step() {
   // ภาพหลักฐาน: ระหว่างรอ ถ้ารถเป้าหมายใหญ่ขึ้น (เข้าใกล้) และยังอยู่ในภาพทั้งคัน ใช้ภาพนี้แทน (29 ธ.ค. รถบนทางเท้าถูกเก็บตอนยังไกล เหลือกว้างแค่ 300 จุด)
   pending.forEach(e => { const b = e.t.b; if (e.t.seen !== now || b[2]-b[0] < 1.15*(e.box[2]-e.box[0]) || b[0] < 5 || b[2] > W-5 || b[3] > H-5) return;
     const c = canvas(W, H); g2(c).drawImage(frame, 0, 0); Object.assign(e, {img:c, box:b.slice(), c:e.t.c, p:here() || e.p, rest:objs.filter(q => q.t !== e.t).map(q => ({b:q.b, c:q.c}))}); });
+  // หาป้ายทีละคันต่อภาพ (2 คันถ้ากำลังเก็บหลักฐาน) คันที่กำลังเก็บได้ก่อน แล้วคันที่ไม่ได้ดูนานสุด: เดิมดูทุกคันทุกภาพ กินเวลา AI 22-67%
+  const held = new Set(pending.map(e => e.t)), turn = [...look].filter(t => now - (t.lookAt || 0) >= 800).sort((a, b) => held.has(b) - held.has(a) || (a.lookAt || 0) - (b.lookAt || 0));
+  for (const t of turn.slice(0, held.size ? 2 : 1)) { t.lookAt = now; await lookPlate(frame, t, objs, now); }
   for (const t of look) {
-    await lookPlate(frame, t, objs, now);
     // เห็นด้านข้างรถบรรทุก: ถามเรื่องล็อกตู้ 1 ครั้งต่อคัน ถ้าเคยถามจากท้ายรถแล้ว รับเฉพาะเรื่องล็อก
     const tw = t.b[2]-t.b[0];
     const real = (t.s ?? 1) >= SURE_BIG;
@@ -599,10 +630,10 @@ async function step() {
       if (t.walk >= 2 && (t.s ?? 1) >= (bike(t.c) ? SURE_BIKE : SURE_CAR)) { t.asked = true; if (!sameSpot(t, here(), now)) trigger(frame, objs, t, 'sidewalk', 'AI ในเครื่อง: รถอยู่บนทางเท้า', now, {cand:true, local:true, hint:'sidewalk'}); }
       else if (cfg.aiOn && (big && real || !big && lead && withUs(t, here(), now)) && now - t.since > 2500) { t.asked = true; trigger(frame, objs, t, big ? 'cargo' : 'light', 'AI คัดรถ', now, {cand:true, hint:big ? 'truck' : 'lead vehicle'}); }
     }
-    if (!cfg.auto || !near(t)) continue;
+    if (!cfg.auto || !near(t) || t.plateSent || stillFor(now) > 120000) continue;      // รถเราจอดเกิน 2 นาที (นานกว่าติดไฟแดง) ไม่ตรวจเรื่องป้าย
     t.first ||= now; t.near++;
     const L = t.looks.filter(l => l.t >= t.first), f = L.filter(l => l.found).length;
-    if (t.near >= 8 && now - t.first >= 2000) {
+    if (t.near >= 8 && L.length >= 5 && now - t.first >= 2000) {
       if (f < .1*L.length) trigger(frame, objs, t, 'plate', 'AI: ไม่พบป้าย', now, {local:true});
       else if (L.filter(l => l.faded).length > .7*f) trigger(frame, objs, t, 'plate', 'AI: ป้ายอาจซีดจาง', now, {local:true});
     }
@@ -622,7 +653,7 @@ async function loop() {
     if (clipPause) { await new Promise(r => setTimeout(r, 200)); continue; }
     const t = performance.now();
     try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
-    const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(10, FRAME_GAP - dt)));
+    const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max(REST*dt, FRAME_GAP - dt)));      // พักอย่างน้อย 40% ของเวลาที่ใช้ ให้เครื่องคลายร้อน
     fps = fps*.8 + .2*1000/(performance.now() - t); ms.all = ms.all*.9 + .1*dt; heatLoop(dt, performance.now() - t);
   }
 }
@@ -652,7 +683,8 @@ async function tuneCamera(tr, cap) {
   logErr('ข้อมูลกล้อง', JSON.stringify({w: g.width, h: g.height, fps: g.frameRate, focus: g.focusMode, exposure: g.exposureMode, zoom: g.zoom, poi: !!sup.pointsOfInterest, can: Object.keys(cap).join(' ')}));
 }
 async function start() {
-  if (running || starting || document.hidden || !powerOk()) return; starting = true;
+  if (running || starting || document.hidden || !powerOk()) return; starting = true; if (parked) { logErr('จอดพัก', JSON.stringify({on:false, min:Math.round((Date.now() - parkedAt)/60000), batt:battPct()})); parked = false; lock?.release().catch(() => {}); }
+  if (still) still.t = Date.now();
   try {
     if (!vehicle || !plateModel || !roadModel) { showStatus('กำลังโหลด AI ครั้งแรกอาจนาน'); await loadModels(); }
     const h = +cfg.res;
@@ -672,7 +704,7 @@ function stop(msg) {
 }
 let powerTimer;
 function onPower() {
-  clearTimeout(powerTimer);
+  clearTimeout(powerTimer); if (parked && !battery?.charging) return;      // ดับเครื่องตอนจอด ไม่ต้องปลุก แต่ถ้าไฟชาร์จมา แปลว่าสตาร์ตรถแล้ว
   if (powerOk()) start(); else powerTimer = setTimeout(() => { stop('ปิดกล้องแล้ว เพราะไฟชาร์จดับ'); dim(true); }, 15000);   // กันไฟตกชั่วขณะตอนสตาร์ต
 }
 document.addEventListener('visibilitychange', () => document.hidden ? stop('พักไว้ เพราะแอปไม่ได้อยู่บนจอ') : start());
@@ -698,7 +730,7 @@ $('pl').onclick = () => { const x = view[cur]; if (!x) return; locks.has(x.n) ? 
 $('pd').onclick = () => { const x = view[cur]; if (!x) return; const a = document.createElement('a'); a.href = viewUrl; a.download = `dashcam_${idTime(x.t0)}.${x.n.split('.')[1]}`; a.click(); toast('ไฟล์นี้ไม่ได้เบลอ ห้ามเผยแพร่'); };
 $('px').onclick = () => { $('pv').pause(); $('play').style.display = 'none'; };
 const dim = on => $('dim').style.display = on ? 'flex' : 'none';
-$('bDim').onclick = () => dim(true); $('dim').onclick = () => dim(false);
+$('bDim').onclick = () => dim(true); $('dim').onclick = () => { dim(false); if (parked) wake(); };
 addEventListener('pointerdown', () => lastTouch = Date.now());
 setInterval(() => { showStatus(); if (running && Date.now() - lastTouch > 60000) dim(true); }, 1000);
 const F = $('f');
