@@ -1,5 +1,5 @@
 // เก็บแอปและโมเดลไว้ในเครื่อง เปิดได้แม้ไม่มีเน็ต
-const C = 'dashcam-v25', BIG = /\.(onnx|wasm)$/;
+const C = 'dashcam-v26', BIG = /\.(onnx|wasm)$/;
 const ALL = ['./','index.html','app.js','piexif.js','ort.webgpu.min.js','ort-wasm-simd-threaded.jsep.mjs','ort-wasm-simd-threaded.jsep.wasm','vehicle.onnx','plate.onnx','road.onnx','manifest.webmanifest','icon-192.png','icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(ALL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
