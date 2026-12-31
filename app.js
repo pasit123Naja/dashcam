@@ -243,6 +243,10 @@ function plateStats(c) {           // ความคมทั้งป้าย
 // ป้ายต้องเป็นของรถคันนี้: ไม่อยู่ริมกรอบ และไม่ใกล้กึ่งกลางรถคันอื่นมากกว่า
 // รถบรรทุกที่เห็นด้านข้าง: ป้ายที่อยู่ในกรอบมักเป็นของรถคันอื่น จึงไม่ใช้และไม่เปิดให้เห็น
 const sideOn = (c, b) => c === 7 && b[2]-b[0] > 1.25*(b[3]-b[1]);
+// v37 เจ้าของสั่ง 31 ธ.ค.: ไม่คัดรถที่ไม่พบป้าย เพราะไม่มีทะเบียนก็ตามตัวไม่ได้ ไม่ได้ส่วนแบ่ง เปิดกลับได้ที่ NO_PLATE
+// ป้ายซีดต้องเจอป้ายอย่างน้อย 10% ของครั้งที่หา ไม่อย่างนั้นป้ายที่เจอครั้งเดียวจะถูกตัดสินว่าซีด
+const NO_PLATE = false;
+const plateWhy = L => { const f = L.filter(l => l.found).length; return f < .1*L.length || !f ? NO_PLATE ? 'AI: ไม่พบป้าย' : '' : L.filter(l => l.faded).length > .7*f ? 'AI: ป้ายอาจซีดจาง' : ''; };
 // รถยนต์เห็นด้านข้างเต็มคัน (กว้างเกิน 2 เท่าของสูง) ไม่มีป้ายให้เห็นอยู่แล้ว ห้ามนับเป็น "ไม่พบป้าย" (31 ธ.ค. 15:33 รถจอดขวางหน้า กว้าง 2.8 เท่า) เห็นเฉียงท้ายวัดได้ 1.2-1.8 เท่า
 const carSide = (c, b) => c === 2 && b[2]-b[0] > 2*(b[3]-b[1]);
 // ทางเท้า: ต้องเห็นซ้ำ 2 ครั้งติดกันเสมอ (v33 ให้มอเตอร์ไซค์ผ่านในครั้งเดียว ขับจริง 31 ธ.ค. ได้ 8 เรื่องใน 28 นาที ไม่ใช่ทางเท้าสักเรื่อง)
@@ -797,12 +801,11 @@ async function step() {
     if (!cfg.auto || !near(t) || t.plateSent || stillFor(now) > 120000) continue;      // รถเราจอดเกิน 2 นาที (นานกว่าติดไฟแดง) ไม่ตรวจเรื่องป้าย
     if (carSide(t.c, t.b)) { t.first = 0; t.near = 0; continue; }      // หันท้ายมาเมื่อไรค่อยเริ่มนับใหม่
     t.first ||= now; t.near++;
-    const L = t.looks.filter(l => l.t >= t.first), f = L.filter(l => l.found).length;
+    const L = t.looks.filter(l => l.t >= t.first);
     // มอเตอร์ไซค์: ตรวจเฉพาะคันที่วิ่งไปทางเดียวกับเราและเห็นท้ายรถ เพราะด้านหน้าและด้านข้างไม่มีป้ายอยู่แล้ว
     if (bike(t.c) && (!withUs(t, here(), now) || t.b[2]-t.b[0] > 1.1*(t.b[3]-t.b[1]))) continue;
     if (t.near >= (bike(t.c) ? 5 : 8) && L.length >= 5 && now - t.first >= 2000) {
-      if (f < .1*L.length) trigger(frame, objs, t, 'plate', 'AI: ไม่พบป้าย', now, {local:true});
-      else if (L.filter(l => l.faded).length > .7*f) trigger(frame, objs, t, 'plate', 'AI: ป้ายอาจซีดจาง', now, {local:true});
+      const w = plateWhy(L); if (w) trigger(frame, objs, t, 'plate', w, now, {local:true});
     }
   }
   const ready = pending.filter(e => now >= e.now + POST); pending = pending.filter(e => !ready.includes(e));
