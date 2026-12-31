@@ -186,7 +186,7 @@ const weakOk = (q, objs, W, H) => { const [x0, y0, x1, y1] = q.b, x = (x0+x1)/2,
 // คนที่สองรอบแรกมองไม่เห็น (31 ธ.ค. ภาพจริง): ผู้โดยสารด้านข้างรถสองแถว ต้องซูมที่ตัวรถจึงเจอ และมักนั่งติดกันหลายคน จึงเผื่อข้างละ 2.5 เท่าของความกว้างคนที่เจอ
 // และมอเตอร์ไซค์ที่หาคนขี่ไม่เจอ ให้เบลอช่วงเหนือรถไว้ก่อน
 // v40 เจ้าของสั่ง 31 ธ.ค.: ตั้งแต่ 17:30 หาละเอียดเสมอ เพราะโพล้เพล้ฟ้ายังสว่างแต่คนมืดแล้ว (18:03 คนขี่มอเตอร์ไซค์ 2 คันไม่ถูกเบลอ) t = เวลาที่ถ่าย ไม่ใช่เวลาที่ส่ง
-const evening = t => { const d = new Date(t), h = d.getHours() + d.getMinutes()/60; return h >= 17.5 || h < 6; };
+let evening = t => { const d = new Date(t), h = d.getHours() + d.getMinutes()/60; return h >= 17.5 || h < 6; };
 async function findPeople(img, objs, extra = [], view = null, t = Date.now()) {
   const W = img.width, H = img.height, dark = evening(t) || darkness(img) < DARK, out = await zoomPeople(img, extra, view, dark ? NIGHT_MIN : .2);
   if (dark) out.push(...await nightPeople(img, objs, view));
@@ -448,9 +448,13 @@ const shotNote = (objs, W, H) => objs.filter(q => q.t).slice(0, 15).map(q => `${
 const EMPTY_MS = 60000; let emptyAt = 0, dull = [];
 const skipEmpty = (note, t, last) => !note && Math.abs(t - last) < EMPTY_MS;
 function markDull(now = Date.now()) { dull = dull.filter(t => { const L = loopIdx.filter(s => s.t0 <= t && s.t1 >= t); L.forEach(s => shotSeen.has(s.n) || markShot(s.n)); return !L.length && now - t < 600000; }); }
+// v41: หลัง 17:30 หาคนละเอียดใช้ AI 13 รอบต่อภาพ จึงไม่ทำตอนขับ จดไว้แค่ว่าแอปเห็นรถอะไร แล้วดึงภาพจากวิดีโอมาเบลอตอนจอดชาร์จ ด้วยวิธีเดิมทุกขั้น
+let seenLog = []; try { seenLog = JSON.parse(localStorage.seenLog || '[]'); } catch {}
+const seenAt = t => { const x = seenLog.reduce((b, q) => Math.abs(q[0]-t) < Math.abs((b?.[0] ?? 1e15)-t) ? q : b, null); return x && Math.abs(x[0]-t) <= SHOT_MS ? ' ' + x[1] : ''; };
 async function liveShot(img, objs, now) {
   if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !shotDay(now) || !shotDrive(now)) return;
   const note = shotNote(objs, img.width, img.height);
+  if (evening(now)) { shotAt = now; if (note) { seenLog.push([now, note]); seenLog = seenLog.slice(-800); if (seenLog.length % 6 === 0) localStorage.seenLog = JSON.stringify(seenLog); } return; }
   if (skipEmpty(note, now, emptyAt)) { if (now - shotAt > 1.5*SEG && now - (dull.at(-1) || 0) > SEG/2) { dull.push(now); shotN.empty++; } return; }
   shotAt = now; if (!note) emptyAt = now; dull = dull.filter(t => now - t > SEG);      // วิดีโอช่วงที่มีภาพรถห้ามนับว่าดูแล้วจนกว่าภาพจะส่งถึง
   shots.push({t:now, data:await shotOf(img, objs, now), note}); shots = shots.slice(-36); if (shots.length >= 6) sendShots();
@@ -486,7 +490,7 @@ async function backShots() {
         const f = canvas(el.videoWidth, el.videoHeight); g2(f).drawImage(el, 0, 0); const p = scenePat(f);
         const same = prev && sameScene(p, prev); prev = p;       // ภาพแทบเหมือนเดิม = รถจอด ไม่ต้องส่ง
         if (same) shotN.same++; else { const d0 = performance.now(), o = await detectObjects(f), dt = performance.now() - d0; hot = dt > 1.6*cool; cool = Math.min(cool, dt); const t = s.t0 + at*1000, car = o.some(q => VEH.has(q.c));
-          if (skipEmpty(car, t, blank)) shotN.empty++; else { if (!car) blank = t; out.push({name:idTime(t), data:await shotOf(f, o, t), note:'ย้อนหลัง'}); } }
+          if (skipEmpty(car, t, blank)) shotN.empty++; else { if (!car) blank = t; out.push({name:idTime(t), data:await shotOf(f, o, t), note:'ย้อนหลัง' + seenAt(t)}); } }
         f.width = 1;
       } catch (e) { bad = true; shotN.err++; logErr('ภาพย้อนหลัง', e); }
       finally { URL.revokeObjectURL(el.src); el.removeAttribute('src'); el.load(); }
@@ -606,12 +610,14 @@ async function smoothClip(j) {
 // ภาพและรายการส่งก่อน คลิปทำทีละอันแล้วตามไป จึงไม่กันคิวหลักฐาน
 async function addClip(it, name) { lockAround(it.at - PRE, it.at + POST); if (cfg.clip && it.seq?.length) { await tx('readwrite', s => s.add({seq:it.seq, id:it.id, p:it.p, event:name, from:it.at - PRE, to:it.at + POST}), 'c'); clipWork(); } }
 let clipping = false, clipTry = {};
+// v41: คลิปช่วงเย็นใช้ AI หลายร้อยรอบ รอทำตอนกล้องพัก ถ้าค้างเกิน 12 ชม. ทำเลย ยังไม่มีโมเดลก็รอ ไม่อย่างนั้นลองครบ 3 ครั้งแล้วคลิปถูกทิ้ง
+const clipWait = (j, now = Date.now()) => !vehicle || running && evening(j.to) && now - j.to < 12*3600e3;
 async function clipWork() {
   if (clipping) return; clipping = true;
   try {
     for (;;) {
       const [k] = await tx('readonly', s => s.getAllKeys(null, 1), 'c'); if (k === undefined) break;
-      const j = await tx('readonly', s => s.get(k), 'c'), smooth = cfg.loop && j.to;
+      const j = await tx('readonly', s => s.get(k), 'c'), smooth = cfg.loop && j.to; if (clipWait(j)) break;
       if (smooth && !loopIdx.some(x => x.t1 >= j.to) && running && Date.now() - j.to < 60000) { setTimeout(clipWork, 4000); break; }     // รอท่อนวิดีโอที่ครอบเหตุการณ์เขียนเสร็จ
       let c = null; const t0 = Date.now();
       if (smooth) try { c = await smoothClip(j); } catch (e) { logErr('smoothClip', e); if ((clipTry[k] = (clipTry[k] || 0) + 1) < 3) { setTimeout(clipWork, 15000); break; } }
