@@ -403,11 +403,11 @@ let lockWins = [];
 // ---------- ภาพตรวจสอบ (ช่วงทดสอบ) ----------
 // เจ้าของสั่ง 30 ธ.ค.: ส่งภาพถนนที่เบลอหน้าแล้วขึ้น Drive เอง ไว้ดูว่าแอปพลาดคันไหน ภาพเต็มเฟรมทุก 10 วินาที Drive ลบหลัง 3 วัน
 // ขณะขับถ่ายสด ส่วนวิดีโอที่ยังไม่มีภาพ (เช่น ก่อนมีรุ่นนี้ หรือเน็ตหลุด) ดึงย้อนหลังตอนพักกล้องแล้ว (จอดเกิน 5 นาที) เสียบชาร์จ และต่อ Wi-Fi
-// v28 ดึงพร้อมกล้อง 4K และ AI สด เครื่องร้อนมากใน 8 นาที (30 ธ.ค.) จึงห้ามทำพร้อมกล้อง และเอาเฉพาะ 6:00-18:00 เพราะภาพกลางคืนมืดจนใช้ตรวจไม่ได้
+// v28 ดึงพร้อมกล้อง 4K และ AI สด เครื่องร้อนมากใน 8 นาที (30 ธ.ค.) จึงห้ามทำพร้อมกล้อง และเอาเฉพาะ 6:00-20:00 (v38 เจ้าของสั่ง 31 ธ.ค. เดิมถึง 18:00 เพราะภาพกลางคืนมืด)
 // ภาพไม่เข้าคิวหลักฐาน ส่งไม่ได้ก็ทิ้งได้ ถ้าหาคนไม่สำเร็จจะไม่ส่ง (PDPA)
 const SHOT_MS = 10000, SHOT_BACK = 36*3600e3; let shots = [], shotAt = 0, shotBusy = false, backBusy = false, shotSeen = new Set(), shotN = {live:0, back:0, same:0, empty:0, err:0}, shotWait = '';
 try { shotSeen = new Set(JSON.parse(localStorage.shotSeen || '[]')); } catch {}
-let shotDay = t => { const h = new Date(t).getHours(); return h >= 6 && h < 18; };
+let shotDay = t => { const h = new Date(t).getHours(); return h >= 6 && h < 20; };
 const shotLeft = () => loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK && shotDay(x.t0));
 const markShot = n => { shotSeen.add(n); localStorage.shotSeen = JSON.stringify([...shotSeen].slice(-4000)); };
 async function shotOf(img, people) {
