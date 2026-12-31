@@ -238,7 +238,9 @@ async function redact(src, target, objs) {
 }
 function blurHead(x, p, W, H, k = 0) {                             // k = ขยายกรอบเผื่อคนขยับ (ใช้ในคลิป)
   const w = p[2]-p[0], h = p[3]-p[1];                               // ช่วงบน 35% ของกรอบคน ครอบหัวทั้งคนยืนและคนนั่งขี่รถ
-  const b = [Math.max(0, p[0]-w*(.15+k)), Math.max(0, p[1]-h*(.05+k)), Math.min(W, p[2]+w*(.15+k)), Math.min(H, p[1]+h*(.35+k))].map(Math.round);
+  // กรอบคนปกติสูงกว่ากว้างราว 2 เท่า ถ้าเตี้ยกว่านั้นมาก กรอบมักเริ่มที่ไหล่ หัวอยู่เหนือกรอบ (30 ธ.ค. 19:58 คนขี่มอเตอร์ไซค์ใกล้รถตอนกลางคืน) จึงเบลอสูงขึ้น
+  const up = Math.min(.7, .05 + Math.max(0, w/h - .6)*1.3);
+  const b = [Math.max(0, p[0]-w*(.15+k)), Math.max(0, p[1]-h*(up+k)), Math.min(W, p[2]+w*(.15+k)), Math.min(H, p[1]+h*(.35+k))].map(Math.round);
   pixelate(x, b, 3);                                                // 3x3 ช่อง หยาบพอจะจำหน้าไม่ได้แม้คนอยู่ใกล้
 }
 function guessColor(c) {
@@ -395,6 +397,15 @@ async function sendShots() {
   shotBusy = false;
 }
 const calm = () => { const t = navigator.connection?.type; return document.hidden || !cfg.shots || !cfg.url || !cfg.key || !vehicle || !battery?.charging || !parked || running ? 'รอพักกล้องและชาร์จ' : t && t !== 'wifi' && t !== 'ethernet' ? 'รอ Wi-Fi' : ''; };
+// จอดอยู่ที่เดิมไหม: เทียบลวดลายของฉาก (แสงของแต่ละช่องเทียบกับช่องข้างๆ) ไม่ใช่ความสว่าง จึงไม่หลงเมื่อแสงค่อยๆ เปลี่ยนหรือมีรถขับผ่านหน้า
+// วัดกับภาพจริง 30 ธ.ค.: จอดห่างกัน 10-20 วินาที 0.025-0.038, ขับกลางคืน 0.077 ขึ้นไป
+function scenePat(img) {
+  const c = canvas(32, 18), x = g2(c); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, 32, 18); const d = x.getImageData(0, 0, 32, 18).data, g = [], o = [];
+  for (let i = 0; i < d.length; i += 4) g.push(Math.log((d[i] + d[i+1] + d[i+2])/3 + 8));
+  for (let y = 0; y < 17; y++) for (let q = 0; q < 31; q++) { const i = y*32 + q; o.push(g[i+1] - g[i], g[i+32] - g[i]); }
+  return o;
+}
+const sameScene = (a, b) => a.map((z, i) => Math.abs(z - b[i])).sort((p, q) => p-q)[a.length >> 1] < .045;
 async function backShots() {
   if (backBusy || calm()) return; backBusy = true; let prev = null, cool = 1e9, out = [], names = [], el = null;
   const send = async () => { if (out.length) { await post({shots:out}); shotN.back += out.length; } names.forEach(markShot); out = []; names = []; };
@@ -406,8 +417,8 @@ async function backShots() {
       try {
         const ready = once(el, 'loadeddata'); el.src = URL.createObjectURL(await (await d.getFileHandle(s.n)).getFile()); await within(ready, 10000, 'เปิดวิดีโอไม่ได้');
         const at = Math.min(5, (s.t1-s.t0)/2000), ok = once(el, 'seeked'); el.currentTime = at; await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้');
-        const tiny = canvas(32, 18), f = canvas(el.videoWidth, el.videoHeight); g2(f).drawImage(el, 0, 0); g2(tiny).drawImage(f, 0, 0, 32, 18); const p = g2(tiny).getImageData(0, 0, 32, 18).data;
-        const same = prev && p.reduce((a, z, i) => a + Math.abs(z - prev[i]), 0)/p.length < 2; prev = p;       // ภาพแทบเหมือนเดิม = รถจอด ไม่ต้องส่ง
+        const f = canvas(el.videoWidth, el.videoHeight); g2(f).drawImage(el, 0, 0); const p = scenePat(f);
+        const same = prev && sameScene(p, prev); prev = p;       // ภาพแทบเหมือนเดิม = รถจอด ไม่ต้องส่ง
         if (same) shotN.same++; else { const d0 = performance.now(), o = await detectObjects(f), dt = performance.now() - d0; hot = dt > 1.6*cool; cool = Math.min(cool, dt); out.push({name:idTime(s.t0 + at*1000), data:await shotOf(f, o), note:'ย้อนหลัง'}); }
         f.width = 1;
       } catch (e) { bad = true; shotN.err++; logErr('ภาพย้อนหลัง', e); }
