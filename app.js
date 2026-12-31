@@ -243,6 +243,10 @@ function plateStats(c) {           // ความคมทั้งป้าย
 // ป้ายต้องเป็นของรถคันนี้: ไม่อยู่ริมกรอบ และไม่ใกล้กึ่งกลางรถคันอื่นมากกว่า
 // รถบรรทุกที่เห็นด้านข้าง: ป้ายที่อยู่ในกรอบมักเป็นของรถคันอื่น จึงไม่ใช้และไม่เปิดให้เห็น
 const sideOn = (c, b) => c === 7 && b[2]-b[0] > 1.25*(b[3]-b[1]);
+// รถยนต์เห็นด้านข้างเต็มคัน (กว้างเกิน 2 เท่าของสูง) ไม่มีป้ายให้เห็นอยู่แล้ว ห้ามนับเป็น "ไม่พบป้าย" (31 ธ.ค. 15:33 รถจอดขวางหน้า กว้าง 2.8 เท่า) เห็นเฉียงท้ายวัดได้ 1.2-1.8 เท่า
+const carSide = (c, b) => c === 2 && b[2]-b[0] > 2*(b[3]-b[1]);
+// ทางเท้า: ต้องเห็นซ้ำ 2 ครั้งติดกันเสมอ (v33 ให้มอเตอร์ไซค์ผ่านในครั้งเดียว ขับจริง 31 ธ.ค. ได้ 8 เรื่องใน 28 นาที ไม่ใช่ทางเท้าสักเรื่อง)
+const walkNext = (n, sw, rd) => sw > .6 && rd < .25 ? (n || 0) + 1 : 0;
 function owns(pb, tb, others) {
   const cx = (pb[0]+pb[2])/2, off = b => Math.abs(cx - (b[0]+b[2])/2) / Math.max(1, b[2]-b[0]);
   return off(tb) < .38 && others.every(q => q[0] >= pb[2] || q[2] <= pb[0] || q[1] >= pb[3] || q[3] <= pb[1] || off(tb) < off(q));
@@ -753,9 +757,9 @@ async function step() {
   objs.forEach(q => { if (q.t) q.t.c = q.c; });
   if (cfg.cand && waiting < 80) {            // คิวยาวเกินไป (เน็ตหลุดนาน) ให้หยุดคัดเพิ่ม
     const side = tracks.filter(t => t.seen === now && !t.asked && (t.b[2]-t.b[0]) > (t.c === 3 ? .025 : .06)*W && t.b[3] < H*.97);
-    if (side.length && now - roadAt > (side.some(t => t.walk === 1) ? 1000 : side.some(t => bike(t.c)) ? 1500 : 3000)) {      // ปกติดูทุก 3 วิ ถ้าเจอคันน่าสงสัยค่อยดูซ้ำเร็ว
+    if (side.length && now - roadAt > (side.some(t => t.walk === 1 && bike(t.c)) ? 400 : side.some(t => t.walk === 1) ? 1000 : side.some(t => bike(t.c)) ? 1500 : 3000)) {      // ปกติดูทุก 3 วิ ถ้าเจอคันน่าสงสัยค่อยดูซ้ำเร็ว
       roadAt = now; const f = await roadMap(frame);
-      for (const t of side) { const [sw, rd] = f(t.b); t.walk = sw > .6 && rd < .25 ? (t.walk || 0) + (bike(t.c) && sw > .85 && rd < .05 ? 2 : 1) : 0; }   // มอเตอร์ไซค์สวนมาบนทางเท้าผ่านไปใน 2-3 วินาที รอดูซ้ำไม่ทัน (31 ธ.ค. 10:37) ถ้าชัดมากให้ผ่านเลย แล้ว Gemini ตรวจพื้นซ้ำ
+      for (const t of side) { const [sw, rd] = f(t.b); t.walk = walkNext(t.walk, sw, rd); }   // มอเตอร์ไซค์สวนมาบนทางเท้าผ่านไปใน 2-3 วินาที (31 ธ.ค. 10:37) จึงดูซ้ำในภาพถัดไปทันที
     }
     tracks.filter(t => t.walk > 0 && t.seen === now).slice(0, 2).forEach(t => look.add(t));
     // รถริมทาง: เริ่มหาป้ายตั้งแต่ตอนเข้าใกล้ ไม่รอให้ยืนยันว่าอยู่บนทางเท้าก่อน (29 ธ.ค. เคสทางเท้าไม่พบป้ายทุกเรื่อง เพราะเริ่มหาช้าจนรถผ่านไปแล้ว)
@@ -782,6 +786,7 @@ async function step() {
       else if (cfg.aiOn && (big && real || !big && lead && withUs(t, here(), now)) && now - t.since > 2500) { t.asked = true; trigger(frame, objs, t, big ? 'cargo' : 'light', 'AI คัดรถ', now, {cand:true, hint:big ? 'truck' : 'lead vehicle'}); }
     }
     if (!cfg.auto || !near(t) || t.plateSent || stillFor(now) > 120000) continue;      // รถเราจอดเกิน 2 นาที (นานกว่าติดไฟแดง) ไม่ตรวจเรื่องป้าย
+    if (carSide(t.c, t.b)) { t.first = 0; t.near = 0; continue; }      // หันท้ายมาเมื่อไรค่อยเริ่มนับใหม่
     t.first ||= now; t.near++;
     const L = t.looks.filter(l => l.t >= t.first), f = L.filter(l => l.found).length;
     // มอเตอร์ไซค์: ตรวจเฉพาะคันที่วิ่งไปทางเดียวกับเราและเห็นท้ายรถ เพราะด้านหน้าและด้านข้างไม่มีป้ายอยู่แล้ว
