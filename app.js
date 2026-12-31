@@ -401,7 +401,7 @@ let lockWins = [];
 // ขณะขับถ่ายสด ส่วนวิดีโอที่ยังไม่มีภาพ (เช่น ก่อนมีรุ่นนี้ หรือเน็ตหลุด) ดึงย้อนหลังตอนพักกล้องแล้ว (จอดเกิน 5 นาที) เสียบชาร์จ และต่อ Wi-Fi
 // v28 ดึงพร้อมกล้อง 4K และ AI สด เครื่องร้อนมากใน 8 นาที (30 ธ.ค.) จึงห้ามทำพร้อมกล้อง และเอาเฉพาะ 6:00-18:00 เพราะภาพกลางคืนมืดจนใช้ตรวจไม่ได้
 // ภาพไม่เข้าคิวหลักฐาน ส่งไม่ได้ก็ทิ้งได้ ถ้าหาคนไม่สำเร็จจะไม่ส่ง (PDPA)
-const SHOT_MS = 10000, SHOT_BACK = 36*3600e3; let shots = [], shotAt = 0, shotBusy = false, backBusy = false, shotSeen = new Set(), shotN = {live:0, back:0, same:0, err:0}, shotWait = '';
+const SHOT_MS = 10000, SHOT_BACK = 36*3600e3; let shots = [], shotAt = 0, shotBusy = false, backBusy = false, shotSeen = new Set(), shotN = {live:0, back:0, same:0, empty:0, err:0}, shotWait = '';
 try { shotSeen = new Set(JSON.parse(localStorage.shotSeen || '[]')); } catch {}
 let shotDay = t => { const h = new Date(t).getHours(); return h >= 6 && h < 18; };
 const shotLeft = () => loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK && shotDay(x.t0));
@@ -412,9 +412,17 @@ async function shotOf(img, people) {
 }
 // บันทึกว่าแอปเห็นรถอะไรบ้าง: ชนิด คะแนน กรอบ (% ของภาพ) เลขคัน และส่ง AI ไปแล้วหรือยัง
 const shotNote = (objs, W, H) => objs.filter(q => q.t).slice(0, 15).map(q => `${q.c}/${Math.round(q.s*100)}@${[q.b[0]/W, q.b[1]/H, q.b[2]/W, q.b[3]/H].map(z => Math.round(z*100)).join(',')}#${q.t.id}${q.t.asked || q.t.plateSent ? '*' : ''}`).join(' ');
+// v36 เจ้าของสั่ง 31 ธ.ค.: ภาพที่ AI ไม่เจอรถเก็บแค่นาทีละ 1 ภาพ (ไว้ดูว่ามองข้ามคันไหน) เจอรถเมื่อไรถ่ายได้ทันที
+// dull = เวลาที่ข้ามไป ใช้ทำเครื่องหมายวิดีโอช่วงนั้นว่าดูแล้ว ไม่อย่างนั้นตอนจอดจะดึงภาพว่างกลับมาส่งอีก
+const EMPTY_MS = 60000; let emptyAt = 0, dull = [];
+const skipEmpty = (note, t, last) => !note && Math.abs(t - last) < EMPTY_MS;
+function markDull(now = Date.now()) { dull = dull.filter(t => { const L = loopIdx.filter(s => s.t0 <= t && s.t1 >= t); L.forEach(s => shotSeen.has(s.n) || markShot(s.n)); return !L.length && now - t < 600000; }); }
 async function liveShot(img, objs, now) {
-  if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !shotDay(now) || !still || stillFor(now) > 120000) return; shotAt = now;
-  shots.push({t:now, data:await shotOf(img, objs), note:shotNote(objs, img.width, img.height)}); shots = shots.slice(-36); if (shots.length >= 6) sendShots();
+  if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !shotDay(now) || !still || stillFor(now) > 120000) return;
+  const note = shotNote(objs, img.width, img.height);
+  if (skipEmpty(note, now, emptyAt)) { if (now - shotAt > 1.5*SEG && now - (dull.at(-1) || 0) > SEG/2) { dull.push(now); shotN.empty++; } return; }
+  shotAt = now; if (!note) emptyAt = now; dull = dull.filter(t => now - t > SEG);      // วิดีโอช่วงที่มีภาพรถห้ามนับว่าดูแล้วจนกว่าภาพจะส่งถึง
+  shots.push({t:now, data:await shotOf(img, objs), note}); shots = shots.slice(-36); if (shots.length >= 6) sendShots();
 }
 async function sendShots() {
   if (shotBusy || !shots.length || !cfg.url || !cfg.key) return; shotBusy = true;
@@ -434,7 +442,7 @@ function scenePat(img) {
 }
 const sameScene = (a, b) => a.map((z, i) => Math.abs(z - b[i])).sort((p, q) => p-q)[a.length >> 1] < .045;
 async function backShots() {
-  if (backBusy || calm()) return; backBusy = true; let prev = null, cool = 1e9, out = [], names = [], el = null;
+  if (backBusy || calm()) return; backBusy = true; let prev = null, blank = 0, cool = 1e9, out = [], names = [], el = null;
   const send = async () => { if (out.length) { await post({shots:out}); shotN.back += out.length; } names.forEach(markShot); out = []; names = []; };
   try {
     const d = await loopDir();
@@ -446,7 +454,8 @@ async function backShots() {
         const at = Math.min(5, (s.t1-s.t0)/2000), ok = once(el, 'seeked'); el.currentTime = at; await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้');
         const f = canvas(el.videoWidth, el.videoHeight); g2(f).drawImage(el, 0, 0); const p = scenePat(f);
         const same = prev && sameScene(p, prev); prev = p;       // ภาพแทบเหมือนเดิม = รถจอด ไม่ต้องส่ง
-        if (same) shotN.same++; else { const d0 = performance.now(), o = await detectObjects(f), dt = performance.now() - d0; hot = dt > 1.6*cool; cool = Math.min(cool, dt); out.push({name:idTime(s.t0 + at*1000), data:await shotOf(f, o), note:'ย้อนหลัง'}); }
+        if (same) shotN.same++; else { const d0 = performance.now(), o = await detectObjects(f), dt = performance.now() - d0; hot = dt > 1.6*cool; cool = Math.min(cool, dt); const t = s.t0 + at*1000, car = o.some(q => VEH.has(q.c));
+          if (skipEmpty(car, t, blank)) shotN.empty++; else { if (!car) blank = t; out.push({name:idTime(t), data:await shotOf(f, o), note:'ย้อนหลัง'}); } }
         f.width = 1;
       } catch (e) { bad = true; shotN.err++; logErr('ภาพย้อนหลัง', e); }
       finally { URL.revokeObjectURL(el.src); el.removeAttribute('src'); el.load(); }
@@ -457,8 +466,8 @@ async function backShots() {
   } catch (e) { if (e.name !== 'TypeError' && e.name !== 'AbortError') logErr('ภาพย้อนหลัง', e); }
   backBusy = false;
 }
-setInterval(() => { sendShots(); backShots(); }, 30000);
-setInterval(() => { const w = calm(); if (shotN.live + shotN.back + shotN.same + shotN.err || w !== shotWait) { const n = shotLeft().length; if (cfg.shots) logErr('ภาพตรวจ', JSON.stringify({...shotN, left:n, wait:w})); } shotWait = w; shotN = {live:0, back:0, same:0, err:0}; }, 600000);
+setInterval(() => { markDull(); sendShots(); backShots(); }, 30000);
+setInterval(() => { const w = calm(); if (shotN.live + shotN.back + shotN.same + shotN.empty + shotN.err || w !== shotWait) { const n = shotLeft().length; if (cfg.shots) logErr('ภาพตรวจ', JSON.stringify({...shotN, left:n, wait:w})); } shotWait = w; shotN = {live:0, back:0, same:0, empty:0, err:0}; }, 600000);
 function lockAround(a, b) { lockWins = lockWins.filter(w => w[1] > Date.now() - 60000); lockWins.push([a, b]); loopIdx.filter(x => x.t1 > a && x.t0 < b).forEach(x => locks.add(x.n)); saveLocks(); }
 
 // แรงกระแทก หรือกดเก็บเอง: ล็อกคลิปในเครื่อง และส่งช่วงนั้นขึ้น Drive
