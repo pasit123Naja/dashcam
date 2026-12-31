@@ -130,11 +130,11 @@ async function loadModels() {
   setEngine();
 }
 const boxes = {};
-function letterbox(src, sx, sy, sw, sh, n) {
+function letterbox(src, sx, sy, sw, sh, n, lut = null) {
   const c = boxes[n] || (boxes[n] = canvas(n, n)), x = g2(c), r = Math.min(n/sw, n/sh), w = Math.round(sw*r), h = Math.round(sh*r);
   const dx = Math.round((n-w)/2 - .1), dy = Math.round((n-h)/2 - .1);
   x.fillStyle = 'rgb(114,114,114)'; x.fillRect(0, 0, n, n); x.drawImage(src, sx, sy, sw, sh, dx, dy, w, h);
-  const d = x.getImageData(0, 0, n, n).data, a = new Float32Array(3*n*n), N = n*n;
+  const d = x.getImageData(0, 0, n, n).data, a = new Float32Array(3*n*n), N = n*n; if (lut) for (let i = 0; i < d.length; i++) if (i%4 < 3) d[i] = lut[d[i]];
   for (let i = 0, j = 0; i < N; i++, j += 4) { a[i] = d[j]/255; a[N+i] = d[j+1]/255; a[2*N+i] = d[j+2]/255; }
   return {t: new ort.Tensor('float32', a, [1,3,n,n]), r, dx, dy, d, n};
 }
@@ -154,25 +154,40 @@ const colorGap = (a, b) => !a || !b ? 0 : a.reduce((s, p, i) => s + Math.hypot(p
 const iou = (a, b) => { const w = Math.min(a[2],b[2]) - Math.max(a[0],b[0]), h = Math.min(a[3],b[3]) - Math.max(a[1],b[1]); if (w <= 0 || h <= 0) return 0; const i = w*h; return i / ((a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - i); };
 
 // หาคนซ้ำแบบซูมทีละส่วน: คนตัวเล็กหรืออยู่ในเงา ภาพรวมทั้งภาพมองไม่เห็น (30 ธ.ค. ภาพจริง 4 ภาพที่มีคนตกหล่น เจอเพิ่ม 3)
-async function zoomPeople(img, extra = [], view = null) {          // view = ส่วนของภาพที่จะใช้จริง ไม่ต้องหาคนนอกส่วนนี้
+async function zoomPeople(img, extra = [], view = null, min = .2) {          // view = ส่วนของภาพที่จะใช้จริง ไม่ต้องหาคนนอกส่วนนี้
   const W = img.width, H = img.height, out = [];
-  for (const a of [[0, H*.25, W*.4, H*.9], [W*.3, H*.25, W*.7, H*.9], [W*.6, H*.25, W, H*.9]].filter(a => hits(a, view)).concat(extra)) out.push(...await peopleIn(img, a));
+  for (const a of [[0, H*.25, W*.4, H*.9], [W*.3, H*.25, W*.7, H*.9], [W*.6, H*.25, W, H*.9]].filter(a => hits(a, view)).concat(extra)) out.push(...await peopleIn(img, a, min));
   return newPeople([], out.sort((a, b) => b.s-a.s));
 }
 const hits = (a, v) => !v || a[0] < v[2] && a[2] > v[0] && a[1] < v[3] && a[3] > v[1];
-async function peopleIn(img, a) {                  // หาคนในกรอบเดียว
+async function peopleIn(img, a, min = .2, lut = null, bikes = false) {                  // หาคนในกรอบเดียว
   const W = img.width, H = img.height, out = [], w = a[2]-a[0], h = a[3]-a[1]; if (w < 20 || h < 20) return out;
-  const p = letterbox(img, a[0], a[1], w, h, 640), o = await infer(vehicle, p.t), d = o.data, n = o.dims[2];
-  for (let i = 0; i < n; i++) if (d[4*n+i] > .2) {
+  const p = letterbox(img, a[0], a[1], w, h, 640, lut), o = await infer(vehicle, p.t), d = o.data, n = o.dims[2];
+  for (const c of bikes ? [0, 3] : [0]) for (let i = 0; i < n; i++) if (d[(4+c)*n+i] > min) {
     const f = (q, off) => (q-off)/p.r, x = a[0] + f(d[i], p.dx), y = a[1] + f(d[n+i], p.dy), bw = d[2*n+i]/p.r, bh = d[3*n+i]/p.r;
-    out.push({c:0, s:d[4*n+i], b:[Math.max(0, x-bw/2), Math.max(0, y-bh/2), Math.min(W, x+bw/2), Math.min(H, y+bh/2)]});
+    out.push({c, s:d[(4+c)*n+i], b:[Math.max(0, x-bw/2), Math.max(0, y-bh/2), Math.min(W, x+bw/2), Math.min(H, y+bh/2)]});
   }
-  return newPeople([], out.sort((a, b) => b.s-a.s));
+  out.sort((a, b) => b.s-a.s); return [...newPeople([], out.filter(q => !q.c)), ...newPeople([], out.filter(q => q.c))];
 }
+// v39 กลางคืน (31 ธ.ค. ภาพจริง 18:43-19:10): คนได้คะแนนแค่ 0.05-0.2 จึงไม่ถูกเบลอ ภาพมืดให้ใช้เกณฑ์ต่ำลง ซูม 5 ช่องแคบ หาทั้งภาพเดิมและภาพที่ปรับสว่าง
+// คะแนนต่ำแบบนี้จับผิดบ้าง จึงไม่เอากรอบที่ใหญ่เกิน หรือหัวอยู่กลางตัวรถ (กันเบลอทับป้ายของรถที่เป็นหลักฐาน)
+const DARK = 80, NIGHT_MIN = .05, LUT = Array.from({length:256}, (_, i) => Math.round(255*(i/255)**.6));
+function darkness(img) {                           // แสงค่ากลางของภาพ ไม่ใช่ค่าเฉลี่ย เพราะไฟถนนดวงเดียวดึงค่าเฉลี่ยขึ้นได้
+  const c = canvas(64, 36), x = g2(c); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, 64, 36); const d = x.getImageData(0, 0, 64, 36).data, L = [];
+  for (let i = 0; i < d.length; i += 4) L.push(.3*d[i] + .59*d[i+1] + .11*d[i+2]); return L.sort((a, b) => a-b)[L.length >> 1];
+}
+async function nightPeople(img, objs, view) {
+  const W = img.width, H = img.height, out = [];
+  for (const k of [0, .2, .4, .6, .75]) { const a = [W*k, H*.52, W*(k+.25), Math.min(H, H*.52 + W*.1875)]; if (hits(a, view)) for (const lut of [null, LUT]) out.push(...await peopleIn(img, a, NIGHT_MIN, lut, true)); }
+  return out.map(q => { const [x0, y0, x1, y1] = q.b, h = y1-y0; return q.c ? {...q, c:0, b:[x0, Math.max(0, y0-h*.75), x1, Math.min(H, y0+h*2)]} : q; });       // มอเตอร์ไซค์ตอนมืด เบลอเหนือรถทุกคัน
+}
+const weakOk = (q, objs, W, H) => { const [x0, y0, x1, y1] = q.b, x = (x0+x1)/2, y = y0 + (y1-y0)*.15;
+  return q.s >= .2 || x1-x0 < .2*W && y1-y0 < .6*H && !objs.some(({c, s, b}) => (c === 2 || c === 5 || c === 7) && s > .4 && x > b[0] && x < b[2] && y > b[1] + (b[3]-b[1])*.35 && y < b[3]); };
 // คนที่สองรอบแรกมองไม่เห็น (31 ธ.ค. ภาพจริง): ผู้โดยสารด้านข้างรถสองแถว ต้องซูมที่ตัวรถจึงเจอ และมักนั่งติดกันหลายคน จึงเผื่อข้างละ 2.5 เท่าของความกว้างคนที่เจอ
 // และมอเตอร์ไซค์ที่หาคนขี่ไม่เจอ ให้เบลอช่วงเหนือรถไว้ก่อน
 async function findPeople(img, objs, extra = [], view = null) {
-  const W = img.width, H = img.height, out = await zoomPeople(img, extra, view);
+  const W = img.width, H = img.height, dark = darkness(img) < DARK, out = await zoomPeople(img, extra, view, dark ? NIGHT_MIN : .2);
+  if (dark) out.push(...await nightPeople(img, objs, view));
   const vans = objs.filter(q => (q.c === 5 || q.c === 7) && q.b[2]-q.b[0] > .1*W && hits(q.b, view)).sort((a, b) => (b.b[2]-b.b[0]) - (a.b[2]-a.b[0])).slice(0, 3);
   for (const {b:[x0, y0, x1, y1]} of vans) {
     const cut = y0 + (y1-y0)*.65, L = await peopleIn(img, [x0, y0, x1, cut]);
@@ -183,7 +198,8 @@ async function findPeople(img, objs, extra = [], view = null) {
     const h = y1-y0; if (all.some(p => p.b[0] < x1 && p.b[2] > x0 && p.b[1] < y0 + h*.5 && p.b[3] > y0 - h*.4)) return;
     out.push({c:0, s, b:[x0, Math.max(0, y0-h*.75), x1, Math.min(H, y0+h*1.55)]});
   });
-  return out;
+  // กรอบคะแนนต่ำมักเริ่มที่ไหล่ จึงยืดขึ้นให้เบลอถึงหัว
+  return dark ? out.filter(q => weakOk(q, objs, W, H)).map(q => { const h = q.b[3]-q.b[1]; return q.s < .2 ? {...q, b:[q.b[0], Math.max(0, q.b[1]-h*.2), q.b[2], q.b[3]+h*.4]} : q; }) : out;
 }
 const newPeople = (have, more) => more.reduce((L, q) => [...have, ...L].some(k => iou(k.b, q.b) > .5) ? L : [...L, q], []);
 
@@ -326,8 +342,15 @@ function startGps() {            // ถามซ้ำทุก 4 วินา�
 // 30 ธ.ค. รถจอดราว 2 ชม. 20 นาทีแต่กล้องและ AI ทำงานตลอด แบตหมดเครื่อง เจ้าของให้หยุดเมื่อจอดเกิน 5 นาที (เดิม 15 เปลี่ยน 31 ธ.ค.) แล้วเริ่มเองเมื่อรถขยับ
 // ขยับ = ความเร็วเกิน 2.5 ม./วิ สองพิกัดติดกัน หรือห่างจากจุดเดิมเกิน 50 ม. และเกินความคลาดเคลื่อนของพิกัด (ในอาคารพิกัดแกว่งเอง)
 let still = null, fast = 0, parked = false, parkedAt = 0, waking = false;
+// ช่วงเวลาที่รถวิ่งจริง (เกิน 2.5 ม./วิ เร็วกว่าคนเดิน) เก็บไว้ 36 ชม. ใช้กันไม่ให้ส่งภาพที่ถ่ายหลังหยิบมือถือลงจากรถ (31 ธ.ค. 19:10 และ 19:16)
+let drives = [], driveSaved = 0;
+const DRIVE_GAP = 60000, drove = t => drives.some(d => t >= d[0] - DRIVE_GAP && t <= d[1] + DRIVE_GAP);
+function noteDrive(now) {
+  const d = drives.at(-1); if (d && now - d[1] <= 2*DRIVE_GAP) d[1] = now; else { drives.push([now, now]); drives = drives.filter(x => now - x[1] < 36*3600e3); driveSaved = 0; }
+  if (now - driveSaved > 15000) { driveSaved = now; localStorage.drives = JSON.stringify(drives); }
+}
 function noteMove(p, now) {
-  fast = p.speed > 2.5 && p.acc <= 50 ? fast + 1 : 0;
+  fast = p.speed > 2.5 && p.acc <= 50 ? fast + 1 : 0; if (fast >= 2) noteDrive(now);
   const far = still && Math.hypot((p.lat - still.lat)*111320, (p.lon - still.lon)*111320*Math.cos(p.lat*Math.PI/180)) > Math.max(50, p.acc + still.acc);
   if (!still || fast >= 2 || far) { const first = !still; still = {lat:p.lat, lon:p.lon, acc:p.acc, t:now}; return !first; }
   if (p.acc < still.acc/2) Object.assign(still, {lat:p.lat, lon:p.lon, acc:p.acc});      // ได้พิกัดแม่นกว่า ใช้เป็นจุดอ้างอิงแทน แต่ไม่เริ่มนับเวลาใหม่
@@ -406,9 +429,11 @@ let lockWins = [];
 // v28 ดึงพร้อมกล้อง 4K และ AI สด เครื่องร้อนมากใน 8 นาที (30 ธ.ค.) จึงห้ามทำพร้อมกล้อง และเอาเฉพาะ 6:00-20:00 (v38 เจ้าของสั่ง 31 ธ.ค. เดิมถึง 18:00 เพราะภาพกลางคืนมืด)
 // ภาพไม่เข้าคิวหลักฐาน ส่งไม่ได้ก็ทิ้งได้ ถ้าหาคนไม่สำเร็จจะไม่ส่ง (PDPA)
 const SHOT_MS = 10000, SHOT_BACK = 36*3600e3; let shots = [], shotAt = 0, shotBusy = false, backBusy = false, shotSeen = new Set(), shotN = {live:0, back:0, same:0, empty:0, err:0}, shotWait = '';
-try { shotSeen = new Set(JSON.parse(localStorage.shotSeen || '[]')); } catch {}
+try { shotSeen = new Set(JSON.parse(localStorage.shotSeen || '[]')); drives = JSON.parse(localStorage.drives || '[]'); } catch {}
+// วิดีโอก่อน v39 ไม่มีบันทึกว่ารถวิ่งไหม: กลางวันส่งได้ตามเดิม กลางคืนไม่ส่ง
+const driveFrom = +(localStorage.driveFrom ||= Date.now()), shotDrive = t => drove(t) || t < driveFrom && new Date(t).getHours() >= 6 && new Date(t).getHours() < 18;
 let shotDay = t => { const h = new Date(t).getHours(); return h >= 6 && h < 20; };
-const shotLeft = () => loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK && shotDay(x.t0));
+const shotLeft = () => loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK && shotDay(x.t0) && shotDrive((x.t0 + x.t1)/2));
 const markShot = n => { shotSeen.add(n); localStorage.shotSeen = JSON.stringify([...shotSeen].slice(-4000)); };
 async function shotOf(img, people) {
   const r = await redact(img, null, [...people, ...await findPeople(img, people)]), k = Math.min(1, 1280/r.width), c = canvas(r.width*k, r.height*k); g2(c).drawImage(r, 0, 0, c.width, c.height); r.width = 1;
@@ -422,7 +447,7 @@ const EMPTY_MS = 60000; let emptyAt = 0, dull = [];
 const skipEmpty = (note, t, last) => !note && Math.abs(t - last) < EMPTY_MS;
 function markDull(now = Date.now()) { dull = dull.filter(t => { const L = loopIdx.filter(s => s.t0 <= t && s.t1 >= t); L.forEach(s => shotSeen.has(s.n) || markShot(s.n)); return !L.length && now - t < 600000; }); }
 async function liveShot(img, objs, now) {
-  if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !shotDay(now) || !still || stillFor(now) > 120000) return;
+  if (!cfg.shots || !cfg.url || now - shotAt < SHOT_MS || !shotDay(now) || !shotDrive(now)) return;
   const note = shotNote(objs, img.width, img.height);
   if (skipEmpty(note, now, emptyAt)) { if (now - shotAt > 1.5*SEG && now - (dull.at(-1) || 0) > SEG/2) { dull.push(now); shotN.empty++; } return; }
   shotAt = now; if (!note) emptyAt = now; dull = dull.filter(t => now - t > SEG);      // วิดีโอช่วงที่มีภาพรถห้ามนับว่าดูแล้วจนกว่าภาพจะส่งถึง
