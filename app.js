@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const CASES = {smoke:'รถควันดำ', plate:'ป้ายทะเบียนชำรุด/ซีดจาง/ไม่ติดป้าย', cargo:'รถบรรทุกไม่คลุมผ้า/ของล้นหรือไม่รัดกุม', light:'ไฟท้าย/ไฟเบรกผิดปกติ', overhang:'ของยื่นท้ายไม่ติดธงแดง (ทดลอง)', lock:'รถบรรทุกไม่ล็อกตู้คอนเทนเนอร์', sidewalk:'ขับขี่หรือจอดรถบนทางเท้า', redcurb:'จอดรถริมขอบทางขาวแดง (ทดลอง)', impact:'แรงกระแทก', keep:'เก็บคลิปเอง'};
 const AGENCY = k => k === 'sidewalk' ? 'เทศกิจ กทม. หรือเทศบาล' : k === 'overhang' ? 'ยังไม่ยืนยัน (ถาม 1584)' : k === 'redcurb' ? 'ยังไม่ยืนยัน (ถามตำรวจจราจร 1197)' : ['impact','keep'].includes(k) ? '' : 'กรมการขนส่งทางบก 1584';
 const VEH = new Set([2,3,5,7]);
-const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, FADED = 28, FRAME_GAP = 600, REST = .4, PARK_MS = 15*60000;
+const PRE = 8000, POST = 5000, SEG = 10000, MIN_PLATE = 100, NEAR = .15, NEAR_BIKE = .08, FADED = 25, FRAME_GAP = 600, REST = .4, PARK_MS = 15*60000;
 const DEF = {url:'', key:'', place:'', zoom:'1', res:'2160', auto:true, clip:true, charge:true, loop:true, gb:'20', shock:true, cand:true, aiOn:false, days:'3', shots:true, pdpa:false};
 let cfg = {...DEF};
 try { cfg = {...DEF, ...JSON.parse(localStorage.cfg || '{}')}; } catch {}
@@ -154,17 +154,36 @@ const colorGap = (a, b) => !a || !b ? 0 : a.reduce((s, p, i) => s + Math.hypot(p
 const iou = (a, b) => { const w = Math.min(a[2],b[2]) - Math.max(a[0],b[0]), h = Math.min(a[3],b[3]) - Math.max(a[1],b[1]); if (w <= 0 || h <= 0) return 0; const i = w*h; return i / ((a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - i); };
 
 // หาคนซ้ำแบบซูมทีละส่วน: คนตัวเล็กหรืออยู่ในเงา ภาพรวมทั้งภาพมองไม่เห็น (30 ธ.ค. ภาพจริง 4 ภาพที่มีคนตกหล่น เจอเพิ่ม 3)
-async function zoomPeople(img, extra = []) {
+async function zoomPeople(img, extra = [], view = null) {          // view = ส่วนของภาพที่จะใช้จริง ไม่ต้องหาคนนอกส่วนนี้
   const W = img.width, H = img.height, out = [];
-  for (const a of [[0, H*.25, W*.4, H*.9], [W*.3, H*.25, W*.7, H*.9], [W*.6, H*.25, W, H*.9], ...extra]) {
-    const w = a[2]-a[0], h = a[3]-a[1]; if (w < 20 || h < 20) continue;
-    const p = letterbox(img, a[0], a[1], w, h, 640), o = await infer(vehicle, p.t), d = o.data, n = o.dims[2];
-    for (let i = 0; i < n; i++) if (d[4*n+i] > .2) {
-      const f = (q, off) => (q-off)/p.r, x = a[0] + f(d[i], p.dx), y = a[1] + f(d[n+i], p.dy), bw = d[2*n+i]/p.r, bh = d[3*n+i]/p.r;
-      out.push({c:0, s:d[4*n+i], b:[Math.max(0, x-bw/2), Math.max(0, y-bh/2), Math.min(W, x+bw/2), Math.min(H, y+bh/2)]});
-    }
+  for (const a of [[0, H*.25, W*.4, H*.9], [W*.3, H*.25, W*.7, H*.9], [W*.6, H*.25, W, H*.9]].filter(a => hits(a, view)).concat(extra)) out.push(...await peopleIn(img, a));
+  return newPeople([], out.sort((a, b) => b.s-a.s));
+}
+const hits = (a, v) => !v || a[0] < v[2] && a[2] > v[0] && a[1] < v[3] && a[3] > v[1];
+async function peopleIn(img, a) {                  // หาคนในกรอบเดียว
+  const W = img.width, H = img.height, out = [], w = a[2]-a[0], h = a[3]-a[1]; if (w < 20 || h < 20) return out;
+  const p = letterbox(img, a[0], a[1], w, h, 640), o = await infer(vehicle, p.t), d = o.data, n = o.dims[2];
+  for (let i = 0; i < n; i++) if (d[4*n+i] > .2) {
+    const f = (q, off) => (q-off)/p.r, x = a[0] + f(d[i], p.dx), y = a[1] + f(d[n+i], p.dy), bw = d[2*n+i]/p.r, bh = d[3*n+i]/p.r;
+    out.push({c:0, s:d[4*n+i], b:[Math.max(0, x-bw/2), Math.max(0, y-bh/2), Math.min(W, x+bw/2), Math.min(H, y+bh/2)]});
   }
   return newPeople([], out.sort((a, b) => b.s-a.s));
+}
+// คนที่สองรอบแรกมองไม่เห็น (31 ธ.ค. ภาพจริง): ผู้โดยสารด้านข้างรถสองแถว ต้องซูมที่ตัวรถจึงเจอ และมักนั่งติดกันหลายคน จึงเผื่อข้างละ 2.5 เท่าของความกว้างคนที่เจอ
+// และมอเตอร์ไซค์ที่หาคนขี่ไม่เจอ ให้เบลอช่วงเหนือรถไว้ก่อน
+async function findPeople(img, objs, extra = [], view = null) {
+  const W = img.width, H = img.height, out = await zoomPeople(img, extra, view);
+  const vans = objs.filter(q => (q.c === 5 || q.c === 7) && q.b[2]-q.b[0] > .1*W && hits(q.b, view)).sort((a, b) => (b.b[2]-b.b[0]) - (a.b[2]-a.b[0])).slice(0, 3);
+  for (const {b:[x0, y0, x1, y1]} of vans) {
+    const cut = y0 + (y1-y0)*.65, L = await peopleIn(img, [x0, y0, x1, cut]);
+    L.forEach(q => { const w = q.b[2]-q.b[0]; out.push(q, {...q, b:[Math.max(x0, q.b[0]-2.5*w), q.b[1], Math.min(x1, q.b[2]+2.5*w), q.b[3]]}); });
+  }
+  const all = [...objs.filter(q => q.c === 0), ...out];
+  objs.filter(q => q.c === 3 && q.b[2]-q.b[0] > .025*W).forEach(({s, b:[x0, y0, x1, y1]}) => {
+    const h = y1-y0; if (all.some(p => p.b[0] < x1 && p.b[2] > x0 && p.b[1] < y0 + h*.5 && p.b[3] > y0 - h*.4)) return;
+    out.push({c:0, s, b:[x0, Math.max(0, y0-h*.75), x1, Math.min(H, y0+h*1.55)]});
+  });
+  return out;
 }
 const newPeople = (have, more) => more.reduce((L, q) => [...have, ...L].some(k => iou(k.b, q.b) > .5) ? L : [...L, q], []);
 
@@ -174,7 +193,9 @@ async function detectObjects(img) {
   for (let i = 0; i < n; i++) {
     let c = -1, s = .3;
     for (const k of [0,2,3,5,7]) if (d[(4+k)*n+i] > s) { s = d[(4+k)*n+i]; c = k; }
-    if (c < 0 && d[4*n+i] > .15) { c = 0; s = d[4*n+i]; }       // คน: จับไวกว่ารถ เพื่อเบลอให้ครบ
+    // คน: จับไวกว่ารถ เพื่อเบลอให้ครบ คนตัวใหญ่ (อยู่ใกล้) จับไวขึ้นอีก: 30 ธ.ค. 16:50 คนซ้อนมอเตอร์ไซค์ย้อนแสงได้แค่ 0.16 (มุมขวาบนคือกระจกมองหลังของรถเราเอง ไม่นับ)
+    const big = d[3*n+i]/p.r > .25*img.height && (d[n+i] + d[3*n+i]/2 - p.dy)/p.r > .4*img.height;
+    if (c < 0 && d[4*n+i] > (big ? .07 : .15)) { c = 0; s = d[4*n+i]; }
     if (c < 0) continue;
     const x = d[i], y = d[n+i], w = d[2*n+i], h = d[3*n+i], f = (q, off) => (q-off)/p.r;
     if (c !== 0 && f(y-h/2, p.dy) > .7*img.height && w/p.r > .4*img.width) continue;   // ฝากระโปรงหรือคอนโซลรถเราเอง (29 ธ.ค. ถูกนับเป็นรถคันหน้าแล้วส่ง AI หลายเรื่อง)
@@ -210,12 +231,14 @@ function crop(img, b) { const c = canvas(b[2]-b[0], b[3]-b[1]); g2(c).drawImage(
 function plateStats(c) {           // ความคมทั้งป้าย และความต่างขาว-ดำเฉพาะเนื้อป้าย
   const W = c.width, H = c.height, d = g2(c).getImageData(0, 0, W, H).data, g = new Float32Array(W*H);
   for (let i = 0; i < g.length; i++) g[i] = .299*d[4*i] + .587*d[4*i+1] + .114*d[4*i+2];
-  let n = 0, s = 0, q = 0, m = 0, a = 0, z = 0;
+  let n = 0, s = 0, q = 0; const T = [];
   for (let y = 1; y < H-1; y++) for (let x = 1; x < W-1; x++) {
     const i = y*W+x, l = g[i-1]+g[i+1]+g[i-W]+g[i+W]-4*g[i]; n++; s += l; q += l*l;
-    if (x > W*.2 && x < W*.8 && y > H*.2 && y < H*.8) { m++; a += g[i]; z += g[i]*g[i]; }
+    if (x > W*.2 && x < W*.8 && y > H*.2 && y < H*.8) T.push(g[i]);
   }
-  return {sharp: n ? q/n - (s/n)**2 : 0, contrast: m ? Math.sqrt(Math.max(0, z/m - (a/m)**2)) : 255};
+  // ความต่างเทียบกับความสว่างของป้ายเอง (0-100) ป้ายในเงามืดจึงไม่ถูกนับว่าซีด (31 ธ.ค. ป้ายปกติในเงา 3 คันถูกส่งไปตรวจ ป้ายปกติในภาพจริงได้ 38-74)
+  T.sort((a, b) => a-b); const lo = T[Math.floor(T.length*.05)], hi = T[Math.floor(T.length*.95)];
+  return {sharp: n ? q/n - (s/n)**2 : 0, contrast: T.length ? 100*(1 - lo/Math.max(1, hi)) : 100};
 }
 // ป้ายต้องเป็นของรถคันนี้: ไม่อยู่ริมกรอบ และไม่ใกล้กึ่งกลางรถคันอื่นมากกว่า
 // รถบรรทุกที่เห็นด้านข้าง: ป้ายที่อยู่ในกรอบมักเป็นของรถคันอื่น จึงไม่ใช้และไม่เปิดให้เห็น
@@ -380,7 +403,7 @@ let shotDay = t => { const h = new Date(t).getHours(); return h >= 6 && h < 18; 
 const shotLeft = () => loopIdx.filter(x => !shotSeen.has(x.n) && x.t1 > Date.now() - SHOT_BACK && shotDay(x.t0));
 const markShot = n => { shotSeen.add(n); localStorage.shotSeen = JSON.stringify([...shotSeen].slice(-4000)); };
 async function shotOf(img, people) {
-  const r = await redact(img, null, [...people, ...await zoomPeople(img)]), k = Math.min(1, 1280/r.width), c = canvas(r.width*k, r.height*k); g2(c).drawImage(r, 0, 0, c.width, c.height); r.width = 1;
+  const r = await redact(img, null, [...people, ...await findPeople(img, people)]), k = Math.min(1, 1280/r.width), c = canvas(r.width*k, r.height*k); g2(c).drawImage(r, 0, 0, c.width, c.height); r.width = 1;
   return c.toDataURL('image/jpeg', .75).split(',')[1];
 }
 // บันทึกว่าแอปเห็นรถอะไรบ้าง: ชนิด คะแนน กรอบ (% ของภาพ) เลขคัน และส่ง AI ไปแล้วหรือยัง
@@ -466,7 +489,7 @@ async function safeClip(seq, id, p) {
   const done = []; let W = 0, H = 0;
   for (const f of seq) {
     const im = await createImageBitmap(await f.blob), c = canvas(im.width, im.height); g2(c).drawImage(im, 0, 0); im.close(); W = c.width; H = c.height;
-    const t = f.objs.find(o => o.id === id), r = await redact(c, t, [...f.objs.filter(o => o !== t), ...await zoomPeople(c)]), x = g2(r), txt = `${thTime(f.t)}  GPS ${p ? p.lat.toFixed(5) + ', ' + p.lon.toFixed(5) : 'ไม่มีพิกัด'}`;
+    const t = f.objs.find(o => o.id === id), r = await redact(c, t, [...f.objs.filter(o => o !== t), ...await findPeople(c, f.objs)]), x = g2(r), txt = `${thTime(f.t)}  GPS ${p ? p.lat.toFixed(5) + ', ' + p.lon.toFixed(5) : 'ไม่มีพิกัด'}`;
     x.font = '26px system-ui,"Noto Sans Thai",sans-serif'; x.fillStyle = 'rgba(0,0,0,.65)'; x.fillRect(0, H-44, x.measureText(txt).width + 32, 44); x.fillStyle = '#fff'; x.fillText(txt, 16, H-14);
     done.push({t:f.t, b:await new Promise(ok => r.toBlob(ok, 'image/jpeg', .85))});
   }
@@ -506,8 +529,8 @@ async function smoothClip(j) {
       const f = canvas(el.videoWidth, el.videoHeight);
       for (let t = g.a; ; t = Math.min(g.b, t + STEP)) {
         if (Math.abs(el.currentTime - t) > .001) { const ok = once(el, 'seeked'); el.currentTime = t; await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้'); }
-        g2(f).drawImage(el, 0, 0); const end = t >= g.b - .001, p = (await detectObjects(f)).filter(q => q.c === 0).map(q => q.b);
-        g.S.push({t, p, z:end || g.S.length%2 === 0 ? (await zoomPeople(f)).map(q => q.b) : null}); if (end) break;    // ซูมหาคนทุก 0.5 วินาที จุดที่เว้นไว้ใช้ตำแหน่งระหว่างกลาง
+        g2(f).drawImage(el, 0, 0); const end = t >= g.b - .001, seen = await detectObjects(f), p = seen.filter(q => q.c === 0).map(q => q.b);
+        g.S.push({t, p, z:end || g.S.length%2 === 0 ? (await findPeople(f, seen)).map(q => q.b) : null}); if (end) break;    // ซูมหาคนทุก 0.5 วินาที จุดที่เว้นไว้ใช้ตำแหน่งระหว่างกลาง
       }
       const Z = g.S.filter(s => s.z).map(s => ({t:s.t, p:s.z})); g.S = g.S.map(s => ({t:s.t, p:[...s.p, ...(s.z || peopleAt(Z, s.t)).filter(q => !s.p.some(k => iou(k, q) > .4))]}));
       f.width = 1; const ok = once(el, 'seeked'); el.currentTime = Math.max(0, g.a - .001); await within(ok, 5000, 'เลื่อนวิดีโอไม่ได้');
@@ -655,7 +678,7 @@ async function lookPlate(img, t, objs, now) {
   if (!t.car || now - t.car.t > PRE || cb[2]-cb[0] > t.car.c.width) t.car = {t:now, c:crop(img, cb), p:here()};
   if (P) {
     const c = crop(img, clipBox(P.b, img.width, img.height, .06)), q = plateStats(c), w = Math.round(P.b[2]-P.b[0]);
-    look.faded = q.contrast < FADED; see.found++; see.px[w < 60 ? 0 : w < 100 ? 1 : w < 160 ? 2 : 3]++; if (look.faded) see.faded++; t.plates.push({t:now, c, w, contrast:q.contrast, score:P.s*w*Math.sqrt(q.sharp), p:here()});
+    look.faded = w >= MIN_PLATE && q.contrast < FADED; see.found++; see.px[w < 60 ? 0 : w < 100 ? 1 : w < 160 ? 2 : 3]++; if (look.faded) see.faded++; t.plates.push({t:now, c, w, contrast:q.contrast, score:P.s*w*Math.sqrt(q.sharp), p:here()});
     t.plates = t.plates.filter(x => now - x.t < 15000); if (t.plates.length > 24) t.plates.splice(t.plates.reduce((m, x, i, a) => x.score < a[m].score ? i : m, 0), 1);
   }
 }
@@ -674,7 +697,7 @@ async function sequence(ev) {
   const out = canvas(1280, 960), x = g2(out); x.fillStyle = '#000'; x.fillRect(0, 0, 1280, 960);
   for (let i = 0; i < 4; i++) {
     const f = pick[i], q = at(f), im = await createImageBitmap(await f.blob), c = canvas(im.width, im.height); g2(c).drawImage(im, 0, 0); im.close();
-    const r = await redact(c, q, [...f.objs.filter(z => z !== q), ...await zoomPeople(c, [clipBox(q.b, c.width, c.height, .3)])]), w = q.b[2]-q.b[0], h = q.b[3]-q.b[1];
+    const area = clipBox(q.b, c.width, c.height, .3), r = await redact(c, q, [...f.objs.filter(z => z !== q), ...await findPeople(c, f.objs, [area], area)]), w = q.b[2]-q.b[0], h = q.b[3]-q.b[1];
     const p = crop(r, clipBox([q.b[0]-w*.15, q.b[1]-h*.1, q.b[2]+w*.15, q.b[3]+h*.2], c.width, c.height)), k = Math.min(632/p.width, 472/p.height);
     x.drawImage(p, i%2*640, (i>>1)*480, p.width*k, p.height*k);
   }
@@ -690,7 +713,7 @@ async function finish(ev) {
   if (kase === 'plate' && !ev.must) t.plateSent = true;
   const small = (c, m) => { const k = Math.min(1, m/Math.max(c.width, c.height)), o = canvas(c.width*k, c.height*k); g2(o).drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', .85).split(',')[1]; };
   const name = `${idTime(now)}_${kase}_${t.id}`, W = ev.img.width, H = ev.img.height, tgt = {b:ev.box, c:ev.c}, near = clipBox(ev.box, W, H, .1), about = kase === 'plate' && !ev.cand;
-  const scene = await redact(ev.img, tgt, [...ev.rest, ...await zoomPeople(ev.img, [clipBox(ev.box, W, H, .3)])]), forAi = scene;      // ป้ายไม่ต้องปิดแล้ว AI จึงเห็นภาพเดียวกับคน
+  const scene = await redact(ev.img, tgt, [...ev.rest, ...await findPeople(ev.img, [tgt, ...ev.rest], [clipBox(ev.box, W, H, .3)])]), forAi = scene;      // ป้ายไม่ต้องปิดแล้ว AI จึงเห็นภาพเดียวกับคน
   const imgs = [small(forAi, 1280), small(crop(forAi, near), 1024)]; if (about && best) imgs.push(small(best.c, 512));
   const [lx, ly, rx, ry] = near, deck = [lx, ly + (ry-ly)*.4, rx, ry];                 // ช่วงใต้ตู้ จุดที่มีตัวล็อก
   if (kase === 'lock') imgs.push(small(crop(forAi, deck), 1600));
@@ -724,15 +747,15 @@ async function step() {
     ringAt = now; const k = Math.min(1, 1280/W), c = canvas(W*k, H*k); g2(c).drawImage(frame, 0, 0, c.width, c.height);
     ring.push({t:now, blob:new Promise(ok => c.toBlob(ok, 'image/jpeg', .8)), objs:objs.map(q => ({id:q.t?.id, c:q.c, b:q.b.map(z => z*k)}))}); ring = ring.filter(f => now - f.t < 15000);
   }
-  const main = mainCar(W), near = t => t.b[2]-t.b[0] > NEAR*W && t.b[0] > 5 && t.b[2] < W-5 && t.b[3] < H-5;
+  const main = mainCar(W), near = t => t.b[2]-t.b[0] > (bike(t.c) ? NEAR_BIKE : NEAR)*W && t.b[0] > 5 && t.b[2] < W-5 && t.b[3] < H-5;
   const look = new Set(pending.map(e => e.t).filter(t => t.seen === now)); if (main && main.seen === now) look.add(main);
-  if (cfg.auto) tracks.filter(t => t.seen === now && near(t)).slice(0, 2).forEach(t => look.add(t));
+  if (cfg.auto) tracks.filter(t => t.seen === now && near(t)).sort((a, b) => (b.b[2]-b.b[0]) - (a.b[2]-a.b[0])).slice(0, 3).forEach(t => look.add(t));
   objs.forEach(q => { if (q.t) q.t.c = q.c; });
   if (cfg.cand && waiting < 80) {            // คิวยาวเกินไป (เน็ตหลุดนาน) ให้หยุดคัดเพิ่ม
     const side = tracks.filter(t => t.seen === now && !t.asked && (t.b[2]-t.b[0]) > (t.c === 3 ? .025 : .06)*W && t.b[3] < H*.97);
-    if (side.length && now - roadAt > (side.some(t => t.walk === 1) ? 1000 : 3000)) {      // ปกติดูทุก 3 วิ ถ้าเจอคันน่าสงสัยค่อยดูซ้ำเร็ว
+    if (side.length && now - roadAt > (side.some(t => t.walk === 1) ? 1000 : side.some(t => bike(t.c)) ? 1500 : 3000)) {      // ปกติดูทุก 3 วิ ถ้าเจอคันน่าสงสัยค่อยดูซ้ำเร็ว
       roadAt = now; const f = await roadMap(frame);
-      for (const t of side) { const [sw, rd] = f(t.b); t.walk = sw > .6 && rd < .25 ? (t.walk || 0) + 1 : 0; }
+      for (const t of side) { const [sw, rd] = f(t.b); t.walk = sw > .6 && rd < .25 ? (t.walk || 0) + (bike(t.c) && sw > .85 && rd < .05 ? 2 : 1) : 0; }   // มอเตอร์ไซค์สวนมาบนทางเท้าผ่านไปใน 2-3 วินาที รอดูซ้ำไม่ทัน (31 ธ.ค. 10:37) ถ้าชัดมากให้ผ่านเลย แล้ว Gemini ตรวจพื้นซ้ำ
     }
     tracks.filter(t => t.walk > 0 && t.seen === now).slice(0, 2).forEach(t => look.add(t));
     // รถริมทาง: เริ่มหาป้ายตั้งแต่ตอนเข้าใกล้ ไม่รอให้ยืนยันว่าอยู่บนทางเท้าก่อน (29 ธ.ค. เคสทางเท้าไม่พบป้ายทุกเรื่อง เพราะเริ่มหาช้าจนรถผ่านไปแล้ว)
@@ -754,14 +777,16 @@ async function step() {
       trigger(frame, objs, t, 'lock', 'AI คัดรถ', now, {cand:true, hint:only ? 'truck side lock only' : 'truck side'});
     }
     if (cfg.cand && !t.asked) {
-      t.since ||= now; const wide = t.b[2]-t.b[0], big = (t.c === 7 || t.c === 5) && wide > .12*W, lead = t === main && near(t);
+      t.since ||= now; const wide = t.b[2]-t.b[0], big = (t.c === 7 || t.c === 5) && wide > .12*W, lead = t === main && wide > NEAR*W && near(t);
       if (t.walk >= 2 && (t.s ?? 1) >= (bike(t.c) ? SURE_BIKE : SURE_CAR)) { t.asked = true; if (!sameSpot(t, here(), now)) trigger(frame, objs, t, 'sidewalk', 'AI ในเครื่อง: รถอยู่บนทางเท้า', now, {cand:true, local:true, hint:'sidewalk'}); }
       else if (cfg.aiOn && (big && real || !big && lead && withUs(t, here(), now)) && now - t.since > 2500) { t.asked = true; trigger(frame, objs, t, big ? 'cargo' : 'light', 'AI คัดรถ', now, {cand:true, hint:big ? 'truck' : 'lead vehicle'}); }
     }
     if (!cfg.auto || !near(t) || t.plateSent || stillFor(now) > 120000) continue;      // รถเราจอดเกิน 2 นาที (นานกว่าติดไฟแดง) ไม่ตรวจเรื่องป้าย
     t.first ||= now; t.near++;
     const L = t.looks.filter(l => l.t >= t.first), f = L.filter(l => l.found).length;
-    if (t.near >= 8 && L.length >= 5 && now - t.first >= 2000) {
+    // มอเตอร์ไซค์: ตรวจเฉพาะคันที่วิ่งไปทางเดียวกับเราและเห็นท้ายรถ เพราะด้านหน้าและด้านข้างไม่มีป้ายอยู่แล้ว
+    if (bike(t.c) && (!withUs(t, here(), now) || t.b[2]-t.b[0] > 1.1*(t.b[3]-t.b[1]))) continue;
+    if (t.near >= (bike(t.c) ? 5 : 8) && L.length >= 5 && now - t.first >= 2000) {
       if (f < .1*L.length) trigger(frame, objs, t, 'plate', 'AI: ไม่พบป้าย', now, {local:true});
       else if (L.filter(l => l.faded).length > .7*f) trigger(frame, objs, t, 'plate', 'AI: ป้ายอาจซีดจาง', now, {local:true});
     }
