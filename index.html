@@ -18,6 +18,7 @@ button,input,select{font:inherit;color:inherit}
 #status b{display:block;font-size:13px}
 .ver{font-size:10px;font-weight:400;color:#aab3ba;display:inline!important}
 #top .small{min-height:36px;padding:0 10px;font-size:13px;border-radius:8px;background:rgba(34,42,48,.8)}
+@media (orientation:portrait){#top{flex-wrap:wrap;gap:4px}#top #status{flex:1 0 100%}#top .small{flex:1 1 auto;padding:0 4px;font-size:12px;white-space:nowrap}}
 .small{min-height:48px;padding:0 14px;border:1px solid #56616a;border-radius:10px;background:#222a30}
 #marks{position:fixed;bottom:0;left:0;right:0;display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:4px 8px calc(4px + env(safe-area-inset-bottom));background:rgba(16,20,24,.35)}
 #marks button{min-height:40px;border:0;border-radius:8px;background:rgba(255,197,61,.85);color:#1b1500;font-weight:700;font-size:14px}
@@ -49,7 +50,7 @@ button,input,select{font:inherit;color:inherit}
 <body>
 <div id="cam"><video id="v" playsinline muted></video><canvas id="o"></canvas></div>
 <div id="top"><div id="status" role="status"><b><span id="s1">กำลังเปิด...</span> <small class="ver"></small></b><span id="s2"></span></div>
-<button class="small" id="bKeep">เก็บคลิป</button><button class="small" id="bView">ย้อนดู</button><button class="small" id="bDim">พักจอ</button><button class="small" id="bPow">🔌 ชาร์จ</button><button class="small" id="bSet">ตั้งค่า</button></div>
+<button class="small" id="bKeep">เก็บคลิป</button><button class="small" id="bView">ย้อนดู</button><button class="small" id="bSend">⬆ ส่งภาพ</button><button class="small" id="bDim">พักจอ</button><button class="small" id="bPow">🔌 ชาร์จ</button><button class="small" id="bSet">ตั้งค่า</button></div>
 <div id="toast"></div>
 <div id="marks">
 <button data-case="plate">ป้าย</button><button data-case="sidewalk">ทางเท้า</button><button data-case="cargo">บรรทุก</button><button data-case="overhang">ยื่นท้าย</button><!-- พักไว้ 28 ธ.ค. 2026: ยังไม่พบส่วนแบ่ง <button data-case="redcurb">ขาวแดง</button> --><button data-case="lock">ล็อกตู้</button><button data-case="light">ไฟ</button><button data-case="smoke">ควันดำ</button>

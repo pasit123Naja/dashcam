@@ -335,7 +335,7 @@ const dirText = p => p && p.head != null && p.speed > 2 ? `มุ่งหน้
 let gpsOn = false;
 function startGps() {            // ถามซ้ำทุก 4 วินาทีด้วย เพราะตอนรถจอดบางเครื่องไม่ส่งพิกัดใหม่
   if (gpsOn || !navigator.geolocation) return; gpsOn = true;
-  const got = p => { pos = {t:p.timestamp || Date.now(), lat:p.coords.latitude, lon:p.coords.longitude, acc:p.coords.accuracy, head:p.coords.heading, speed:p.coords.speed || 0}; act.gps++; if (pos.speed > 2) act.moving++; if (noteMove(pos, Date.now()) && parked) wake(); }, opt = {enableHighAccuracy:true, maximumAge:2000, timeout:8000};
+  const got = p => { pos = {t:p.timestamp || Date.now(), lat:p.coords.latitude, lon:p.coords.longitude, acc:p.coords.accuracy, head:p.coords.heading, speed:p.coords.speed || 0}; act.gps++; if (pos.speed > 2) act.moving++; if (noteMove(pos, Date.now()) && parked && (!sendNow || fast >= 2)) wake(); }, opt = {enableHighAccuracy:true, maximumAge:2000, timeout:8000};
   navigator.geolocation.watchPosition(got, () => {}, opt);
   setInterval(() => { if ((running || parked) && (!pos || Date.now() - pos.t > 4000)) navigator.geolocation.getCurrentPosition(got, () => {}, opt); }, 4000);
 }
@@ -343,7 +343,7 @@ function startGps() {            // ถามซ้ำทุก 4 วินา�
 // ---------- จอดนาน ----------
 // 30 ธ.ค. รถจอดราว 2 ชม. 20 นาทีแต่กล้องและ AI ทำงานตลอด แบตหมดเครื่อง เจ้าของให้หยุดเมื่อจอดเกิน 5 นาที (เดิม 15 เปลี่ยน 31 ธ.ค.) แล้วเริ่มเองเมื่อรถขยับ
 // ขยับ = ความเร็วเกิน 2.5 ม./วิ สองพิกัดติดกัน หรือห่างจากจุดเดิมเกิน 50 ม. และเกินความคลาดเคลื่อนของพิกัด (ในอาคารพิกัดแกว่งเอง)
-let still = null, fast = 0, parked = false, parkedAt = 0, waking = false;
+let still = null, fast = 0, parked = false, parkedAt = 0, waking = false, sendNow = false, clipLeft = 0;      // sendNow: กดปุ่มส่งภาพ พักกล้องทันที จนกว่ารถวิ่งจริงหรือกดเปิดกล้อง
 // ช่วงเวลาที่รถวิ่งจริง (เกิน 2.5 ม./วิ เร็วกว่าคนเดิน) เก็บไว้ 36 ชม. ใช้กันไม่ให้ส่งภาพที่ถ่ายหลังหยิบมือถือลงจากรถ (31 ธ.ค. 19:10 และ 19:16)
 let drives = [], driveSaved = 0;
 const DRIVE_GAP = 60000, drove = t => drives.some(d => t >= d[0] - DRIVE_GAP && t <= d[1] + DRIVE_GAP);
@@ -368,6 +368,21 @@ async function wake() {
   if (!parked || waking) return; waking = true;
   try { await start(); } finally { waking = false; }
   if (!running && !document.hidden) { parked = true; lock = await navigator.wakeLock?.request('screen').catch(() => null); }       // เปิดกล้องไม่สำเร็จ ลองใหม่ตอนได้พิกัดถัดไปที่รถขยับ
+}
+// ปุ่มส่งภาพ (v41): ถึงบ้านแล้วกด พักกล้องและเริ่มส่งทันที ไม่ต้องรอจอดครบเวลา กดซ้ำเพื่อเปิดกล้อง
+const sendRest = () => sendNow && parked;
+async function sendMode() {
+  if (sendRest()) { if (!powerOk()) return toast('เสียบสายชาร์จก่อน กล้องจึงจะเปิด'); return wake(); }
+  if (!cfg.url || !cfg.key) return toast('ใส่ลิงก์และรหัสในตั้งค่าก่อน');
+  if (!cfg.shots) return toast('เปิด "ส่งภาพให้ตรวจ" ในตั้งค่าก่อน');
+  if (starting || waking || !vehicle) return toast('รอกล้องและ AI พร้อมก่อน แล้วกดอีกครั้ง');
+  sendNow = true; clearTimeout(powerTimer); if (parked) dim(true); else await park();
+  flush(); sendShots(); backShots(); clipWork();
+}
+function sendText() {
+  const n = shotLeft().length + shots.length, w = calm(), left = [n && `ภาพ ${n}`, clipLeft && `คลิป ${clipLeft}`, waiting && `ไฟล์ ${waiting}`].filter(Boolean).join(' · ');
+  if (!left && !backBusy && !clipping) return ['ส่งครบแล้ว', 'กล้องพักอยู่ จะเปิดเองเมื่อรถวิ่ง'];
+  return [n && !battery?.charging ? 'เสียบสายชาร์จก่อน ภาพจึงจะส่ง' : n && w ? 'ต่อ Wi-Fi ก่อน ภาพจึงจะส่ง' : !navigator.onLine ? 'ไม่มีเน็ต รอส่งต่อ' : 'กำลังส่ง เปิดแอปค้างไว้แบบนี้', left ? 'เหลือ ' + left : 'ใกล้เสร็จแล้ว'];
 }
 // จอดจริงต้องมีพิกัดสดยืนยัน ถ้าไม่มี GPS (อุโมงค์ ไม่ได้อนุญาต) ให้ทำงานต่อ
 setInterval(() => { const now = Date.now(); if (running && !starting && pos && now - pos.t < 60000 && stillFor(now) >= PARK_MS) park(); }, 10000);
@@ -626,6 +641,7 @@ async function clipWork() {
       if (c && await tx('readonly', s => s.count(k), 'c')) { await tx('readwrite', s => s.add({event:j.event, file:c.file, mime:c.mime, blob:c.blob})); flush(); }
       await tx('readwrite', s => s.delete(k), 'c');
     }
+    clipLeft = await tx('readonly', s => s.count(), 'c');
   } catch (e) { logErr('clipWork', e); }
   clipping = false;
 }
@@ -870,6 +886,8 @@ function showStatus(msg) {
   $('bKeep').disabled = !running;
   $('dimState').textContent = running ? 'กล้องกำลังบันทึก' : why || 'กล้องหยุดแล้ว';
   $('dimInfo').textContent = loopErr || waiting ? `รอส่ง ${waiting} ไฟล์` : '';
+  $('bSend').textContent = sendRest() ? '▶ เปิดกล้อง' : '⬆ ส่งภาพ';
+  if (sendRest()) { const [a, b] = sendText(); $('s1').textContent = $('dimState').textContent = a; $('s2').textContent = $('dimInfo').textContent = b; }
   document.querySelectorAll('#marks button').forEach(b => b.disabled = !running);
 }
 const powerOk = () => !cfg.charge || !battery || battery.charging;
@@ -887,7 +905,7 @@ async function tuneCamera(tr, cap) {
   logErr('ข้อมูลกล้อง', JSON.stringify({w: g.width, h: g.height, fps: g.frameRate, focus: g.focusMode, exposure: g.exposureMode, zoom: g.zoom, poi: !!sup.pointsOfInterest, can: Object.keys(cap).join(' ')}));
 }
 async function start() {
-  if (running || starting || document.hidden || !powerOk()) return; starting = true; if (parked) { logErr('จอดพัก', JSON.stringify({on:false, min:Math.round((Date.now() - parkedAt)/60000), batt:battPct()})); parked = false; lock?.release().catch(() => {}); }
+  if (running || starting || document.hidden || !powerOk()) return; starting = true; if (parked) { logErr('จอดพัก', JSON.stringify({on:false, min:Math.round((Date.now() - parkedAt)/60000), batt:battPct()})); parked = sendNow = false; lock?.release().catch(() => {}); }
   if (still) still.t = Date.now();
   try {
     if (!vehicle || !plateModel || !roadModel) { showStatus('กำลังโหลด AI ครั้งแรกอาจนาน'); await loadModels(); }
@@ -909,10 +927,14 @@ function stop(msg) {
 }
 let powerTimer;
 function onPower() {
-  clearTimeout(powerTimer); if (parked && !battery?.charging) return;      // ดับเครื่องตอนจอด ไม่ต้องปลุก แต่ถ้าไฟชาร์จมา แปลว่าสตาร์ตรถแล้ว
+  clearTimeout(powerTimer); if (parked && (sendNow || !battery?.charging)) return;      // ดับเครื่องตอนจอด ไม่ต้องปลุก แต่ถ้าไฟชาร์จมา แปลว่าสตาร์ตรถแล้ว
   if (powerOk()) start(); else powerTimer = setTimeout(() => { stop('ปิดกล้องแล้ว เพราะไฟชาร์จดับ'); dim(true); }, 15000);   // กันไฟตกชั่วขณะตอนสตาร์ต
 }
-document.addEventListener('visibilitychange', () => document.hidden ? stop('พักไว้ เพราะแอปไม่ได้อยู่บนจอ') : start());
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) return stop('พักไว้ เพราะแอปไม่ได้อยู่บนจอ');
+  if (!sendRest()) return start();
+  dim(true); lock = await navigator.wakeLock?.request('screen').catch(() => null); backShots();      // ออกจากแอปแล้วกลับมาระหว่างส่งภาพ ส่งต่อ ไม่เปิดกล้อง
+});
 
 // ---------- ปุ่ม ----------
 // เลขรุ่นที่ติดตั้งอยู่จริงในเครื่อง (ชื่อแคชของ sw.js) ไว้ดูว่าอัปเดตแล้วหรือยัง
@@ -935,9 +957,10 @@ $('pl').onclick = () => { const x = view[cur]; if (!x) return; locks.has(x.n) ? 
 $('pd').onclick = () => { const x = view[cur]; if (!x) return; const a = document.createElement('a'); a.href = viewUrl; a.download = `dashcam_${idTime(x.t0)}.${x.n.split('.')[1]}`; a.click(); toast('ไฟล์นี้ไม่ได้เบลอ ห้ามเผยแพร่'); };
 $('px').onclick = () => { $('pv').pause(); $('play').style.display = 'none'; };
 const dim = on => $('dim').style.display = on ? 'flex' : 'none';
-$('bDim').onclick = () => dim(true); $('dim').onclick = () => { dim(false); if (parked) wake(); };
+$('bDim').onclick = () => dim(true); $('dim').onclick = () => { dim(false); if (parked && !sendNow) wake(); };
+$('bSend').onclick = sendMode;
 addEventListener('pointerdown', () => lastTouch = Date.now());
-setInterval(() => { showStatus(); if (running && Date.now() - lastTouch > 60000) dim(true); }, 1000);
+setInterval(() => { showStatus(); if (running && Date.now() - lastTouch > 60000 || sendRest() && Date.now() - lastTouch > 20000) dim(true); }, 1000);
 const F = $('f');
 function readForm() { for (const k in DEF) { const e = F.elements[k]; if (e) cfg[k] = e.type === 'checkbox' ? e.checked : e.value.trim(); } localStorage.cfg = JSON.stringify(cfg); }
 function openSettings() { for (const k in DEF) { const e = F.elements[k]; if (!e) continue; e.type === 'checkbox' ? e.checked = cfg[k] : e.value = cfg[k]; } showLog(); $('set').style.display = 'block'; }
