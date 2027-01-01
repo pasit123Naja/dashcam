@@ -664,7 +664,7 @@ async function judge(k, it) {
     if (hit || it.must) {
       judgeHit += hit ? 1 : 0; const kase = it.must || !hit ? it.kase : hit.case; name = `${idTime(it.at)}_${kase}_${it.id}`;
       // ป้ายส่งให้ AI อ่านเฉพาะเมื่อพบความผิดแล้วเท่านั้น
-      const read = hit && it.plate ? await post({read:true, imgs:[it.plate]}).then(x => x.read || '', () => '') : '';
+      const read = hit && it.plate ? await post({read:true, imgs:[it.plate]}).then(x => x.read || '', () => '') : it.crowd ? CROWD : '';
       items = it.then.map(i => ({...i, event:name}));
       Object.assign(items.find(i => i.row).row, {'รหัส':name, 'ประเภท':CASES[kase], 'หน่วยงาน':AGENCY(kase), 'AI อ่านให้':[read, r.vehicle].filter(Boolean).join(' / '), 'ยี่ห้อ':r.make || '', 'รุ่น':r.model || '',
         ...(r.color ? {'สีรถ (AI ประมาณ)':r.color} : {}),      // สีจาก Gemini แม่นกว่าค่าพิกเซล ใช้ค่าพิกเซลเมื่อ Gemini ไม่แน่ใจ
@@ -699,6 +699,11 @@ setInterval(flush, 30000); addEventListener('online', flush);
 const bike = c => c === 3;
 // ป้ายมอเตอร์ไซค์ไทยเป็น 2-3 บรรทัด เกือบจัตุรัส ป้ายที่กว้างกว่าสูงเกิน 1.9 เท่าคือป้ายรถยนต์
 const plateFits = (c, b) => !bike(c) || b[2]-b[0] <= 1.9*(b[3]-b[1]);
+// มอเตอร์ไซค์จอดติดกันหลายคัน: บอกไม่ได้ว่าป้ายไหนเป็นของคันที่ผิด จึงห้ามอ่านทะเบียนให้ (1 ม.ค. 13:45 กรอบเดียวมี 3 คัน AI บอกคันแดง แต่ป้ายเป็นของคันดำ)
+// นับว่าหลายคันเมื่อ: กรอบมอเตอร์ไซค์อื่นทับเกิน 15% ของคันที่เล็กกว่า, กรอบกว้างเกิน 1.9 เท่าของสูง (คันเดียวเห็นด้านข้างเต็มคันราว 1.7) หรือเห็นป้ายมอเตอร์ไซค์ 2 ป้ายในกรอบ
+const CROWD = 'มีมอเตอร์ไซค์หลายคันในภาพ ให้ดูเองว่าป้ายไหนเป็นของคันที่ผิด';
+const crowded = (c, b, rest, plates = []) => bike(c) && (b[2]-b[0] > 1.9*(b[3]-b[1]) || plates.some((p, i) => plates.some((q, j) => j > i && iou(p, q) < .1))
+  || rest.some(q => bike(q.c) && Math.max(0, Math.min(b[2], q.b[2]) - Math.max(b[0], q.b[0]))*Math.max(0, Math.min(b[3], q.b[3]) - Math.max(b[1], q.b[1])) > .15*Math.min((b[2]-b[0])*(b[3]-b[1]), (q.b[2]-q.b[0])*(q.b[3]-q.b[1]))));
 // รถบนทางเท้าคันเดิมที่จุดเดิม: ใน 60 วินาที รถเราขยับไม่เกิน 10 เมตร และกรอบทับที่เดิม ถือว่าคันเดียวกัน
 let walked = [];
 function sameSpot(t, p, now) {
@@ -740,8 +745,8 @@ async function lookPlate(img, t, objs, now) {
   const cb = clipBox(t.b, img.width, img.height, .03); if (sideOn(t.c, t.b)) { see.side++; return; } if (cb[2]-cb[0] < 40 || cb[3]-cb[1] < 40) { see.tiny++; return; } see.look++;
   // หาป้ายเฉพาะครึ่งล่างของรถ ป้ายจึงใหญ่ขึ้นในภาพ 384 จุด (29 ธ.ค. ทดสอบภาพจริงรถบรรทุก 9 คัน: ทั้งคันเจอ 3, ครึ่งล่างเจอ 6)
   const low = [cb[0], Math.round(cb[1] + (cb[3]-cb[1])*.45), cb[2], cb[3]];
-  const others = objs.filter(q => q.t && q.t !== t).map(q => q.b), P = (await detectPlates(img, low)).filter(p => plateFits(t.c, p.b) && owns(p.b, t.b, others)).sort((a, b) => b.s-a.s)[0];
-  t.looks = t.looks.filter(l => now - l.t < 20000); const look = {t:now, found:!!P, faded:false}; t.looks.push(look);
+  const others = objs.filter(q => q.t && q.t !== t).map(q => q.b), seen = (await detectPlates(img, low)).filter(p => plateFits(t.c, p.b)), P = seen.filter(p => owns(p.b, t.b, others)).sort((a, b) => b.s-a.s)[0];
+  t.looks = t.looks.filter(l => now - l.t < 20000); const look = {t:now, found:!!P, faded:false, crowd:crowded(t.c, t.b, objs.filter(q => q.t && q.t !== t), seen.map(p => p.b))}; t.looks.push(look);
   if (!t.car || now - t.car.t > PRE || cb[2]-cb[0] > t.car.c.width) t.car = {t:now, c:crop(img, cb), p:here()};
   if (P) {
     const c = crop(img, clipBox(P.b, img.width, img.height, .06)), q = plateStats(c), w = Math.round(P.b[2]-P.b[0]);
@@ -780,6 +785,7 @@ async function finish(ev) {
   if (kase === 'plate' && !ev.must) t.plateSent = true;
   const small = (c, m) => { const k = Math.min(1, m/Math.max(c.width, c.height)), o = canvas(c.width*k, c.height*k); g2(o).drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', .85).split(',')[1]; };
   const name = `${idTime(now)}_${kase}_${t.id}`, W = ev.img.width, H = ev.img.height, tgt = {b:ev.box, c:ev.c}, near = clipBox(ev.box, W, H, .1), about = kase === 'plate' && !ev.cand;
+  const crowd = bike(ev.c) && (looks.some(l => l.crowd) || crowded(ev.c, best ? ev.box : near, ev.rest)); if (crowd) best = null;      // ไม่มีป้ายที่ตัดออกมา ต้องดูจากภาพขยายทั้งคันด้วย จึงเช็กกรอบที่กว้างขึ้น
   const scene = await redact(ev.img, tgt, [...ev.rest, ...await findPeople(ev.img, [tgt, ...ev.rest], [clipBox(ev.box, W, H, .3)])]), forAi = scene;      // ป้ายไม่ต้องปิดแล้ว AI จึงเห็นภาพเดียวกับคน
   const imgs = [small(forAi, 1280), small(crop(forAi, near), 1024)]; if (about && best) imgs.push(small(best.c, 512));
   const [lx, ly, rx, ry] = near, deck = [lx, ly + (ry-ly)*.4, rx, ry];                 // ช่วงใต้ตู้ จุดที่มีตัวล็อก
@@ -787,7 +793,7 @@ async function finish(ev) {
   if (kase === 'cargo') { const s = await sequence(ev).catch(e => (logErr('sequence', e), '')); if (s) imgs.push(s); }
   const side = kase === 'lock' ? crop(scene, deck) : null;
   const seq = cfg.clip ? await Promise.all(ring.filter(inWin).map(async f => ({t:f.t, blob:await f.blob, objs:f.objs}))) : null;
-  const det = best || {t:now, c:crop(scene, near), p:ev.p}, px = best ? best.w : 0, q = !px ? 'ไม่พบป้าย' : px < MIN_PLATE ? 'ป้ายเล็กเกินไป' : 'ขนาดผ่านเกณฑ์';
+  const det = best || {t:now, c:crop(scene, near), p:ev.p}, px = best ? best.w : 0, q = crowd ? 'หลายคันในภาพ ดูป้ายเอง' : !px ? 'ไม่พบป้าย' : px < MIN_PLATE ? 'ป้ายเล็กเกินไป' : 'ขนาดผ่านเกณฑ์';
   const x = g2(scene), tb = clipBox(ev.box, W, H); x.strokeStyle = '#ff2b2b'; x.lineWidth = Math.max(3, W/500); x.strokeRect(tb[0], tb[1], tb[2]-tb[0], tb[3]-tb[1]);
   const place = [cfg.place, dirText(ev.p)].filter(Boolean).join(' ') || 'ยังไม่ระบุสถานที่';
   const k = Math.max(1, 900/det.c.width), big = canvas(det.c.width*k, det.c.height*k), bx = g2(big); bx.imageSmoothingQuality = 'high'; bx.drawImage(det.c, 0, 0, big.width, big.height);
@@ -797,7 +803,7 @@ async function finish(ev) {
     {event:name, row:{'รหัส':name, 'ประเภท':CASES[kase], 'ที่มา':why, 'สถานะ':'รอตรวจ', 'วันเวลา':thTime(now), 'พิกัด':gpsText(ev.p), 'แผนที่':mapUrl(ev.p), 'สถานที่/ทิศทาง':place, 'ทะเบียน':'', 'จังหวัด':'', 'ยี่ห้อ':'', 'รุ่น':'',
       'สีรถ (AI ประมาณ)':guessColor(crop(ev.img, tb)), 'คุณภาพภาพป้าย':`${q} (${px} px)`, 'ผู้ตรวจ':'', 'หน่วยงาน':AGENCY(kase)}}];
   if (side) items.splice(2, 0, {event:name, file:'side.jpg', mime:'image/jpeg', data:toJpeg(stamp(side, [`${thTime(now)}  |  ภาพขยายจุดล็อกตู้`, `GPS ${gpsText(ev.p)}`]), now, ev.p)});
-  const it = {judge:true, event:name, kase, id:t.id, at:now, p:ev.p, must:!!ev.must, local:!!ev.local, hint:ev.hint || '', cand:!!ev.cand, imgs, plate:best ? small(best.c, 512) : small(crop(scene, near), 1024), seq, then:items};
+  const it = {judge:true, event:name, kase, id:t.id, at:now, p:ev.p, must:!!ev.must, local:!!ev.local, hint:ev.hint || '', cand:!!ev.cand, crowd, imgs, plate:crowd ? '' : best ? small(best.c, 512) : small(crop(scene, near), 1024), seq, then:items};
   let rec = [it]; if (!cfg.aiOn) { rec = ev.cand && !ev.local ? [] : items; if (rec.length) await addClip(it, name); }
   await tx('readwrite', s => { let r = s.count(); rec.forEach(i => r = s.add(i)); return r; });
   if (!ev.cand) toast('เก็บแล้ว กำลังส่ง Drive'); flush();
