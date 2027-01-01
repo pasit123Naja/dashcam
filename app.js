@@ -108,12 +108,13 @@ async function compare(k, t, o, d) {
   if (h.ok >= 3 || h.n >= 40) { delete shadow[k]; h.s.release?.().catch(() => {}); if (h.ok >= 3) localStorage['gpuOk_' + k] = 1; logErr('GPU ' + k, JSON.stringify({ok:h.ok, n:h.n, gpuMs:Math.round(h.gpu/h.n), cpuMs:Math.round(h.cpu/h.n)})); }
   return o;
 }
-// เครื่องช้าลงเกิน 1.5 เท่าของตอนที่เคยเร็วสุด (น่าจะร้อน) ให้พักนานขึ้น จนกว่าจะกลับมาต่ำกว่า 1.25 เท่า
+// เครื่องช้าลงเกิน 2.6 เท่าของตอนที่เคยเร็วสุด (น่าจะร้อนมาก) ให้พักนานขึ้น จนกว่าจะกลับมาต่ำกว่า 2.1 เท่า
+// เดิม 1.5 เท่า แต่ตอนขับจริงช้ากว่าค่าดีสุด 1.8-2.3 เท่าเป็นปกติ จึงชะลอแทบตลอด เหลือ 0.7-0.8 ภาพ/วิ (31 ธ.ค. - 1 ม.ค.)
 let slow = false, detN = 0, detAvg = 0, detBest = +localStorage.detBest || 1e9;
 function pace(d) {
   detAvg = detN ? detAvg*.97 + .03*d : d; if (++detN < 60) return;
   if (detAvg < detBest) { detBest = detAvg; if (detN % 50 === 0) localStorage.detBest = detBest.toFixed(1); }
-  const was = slow; slow = detAvg > detBest*(slow ? 1.25 : 1.5); if (was !== slow) logErr('ชะลอ', JSON.stringify({on:slow, avg:Math.round(detAvg), best:Math.round(detBest)}));
+  const was = slow; slow = detAvg > detBest*(slow ? 2.1 : 2.6); if (was !== slow) logErr('ชะลอ', JSON.stringify({on:slow, avg:Math.round(detAvg), best:Math.round(detBest)}));
 }
 async function loadModels() {
   ort.env.wasm.numThreads = 1;
@@ -873,7 +874,7 @@ async function loop() {
     if (clipPause) { await new Promise(r => setTimeout(r, 200)); continue; }
     const t = performance.now();
     try { await step(); } catch (e) { logErr('step', e); toast('ประมวลผลผิดพลาด: ' + e.message); await new Promise(r => setTimeout(r, 1000)); }
-    const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max((slow ? 1.2 : REST)*dt, (slow ? 1200 : FRAME_GAP) - dt)));      // พักอย่างน้อย 40% ของเวลาที่ใช้ ให้เครื่องคลายร้อน
+    const dt = performance.now() - t; await new Promise(r => setTimeout(r, Math.max((slow ? .8 : REST)*dt, (slow ? 900 : FRAME_GAP) - dt)));      // พักอย่างน้อย 40% ของเวลาที่ใช้ ให้เครื่องคลายร้อน
     fps = fps*.8 + .2*1000/(performance.now() - t); ms.all = ms.all*.9 + .1*dt; heatLoop(dt, performance.now() - t); act.loops++;
   }
 }
