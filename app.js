@@ -977,6 +977,9 @@ $('bSet').onclick = openSettings;
 $('bPow').onclick = () => { cfg.charge = !cfg.charge; localStorage.cfg = JSON.stringify(cfg); powLabel();
   toast(cfg.charge ? 'ต้องเสียบสายชาร์จ: ถอดสายแล้วกล้องปิดเองใน 15 วินาที' : 'ใช้แบตได้: กล้องทำงานต่อแม้ไม่เสียบสาย ปิดแอปเองเมื่อเลิกใช้'); onPower(); };
 F.onsubmit = e => { e.preventDefault(); readForm(); powLabel(); $('set').style.display = 'none'; navigator.storage?.persist?.(); startGps(); stop(); if (!powerOk()) showStatus('พักไว้ เพราะไม่ได้ชาร์จ เสียบสายชาร์จเพื่อเริ่ม'); start(); flush(); if (cfg.url) post({test:true}).then(r => setAi(r.ai)).catch(() => {}); };
+// ส่งค่าเชื่อมต่อให้แอป native ในเครื่องเดียวกันเท่านั้น (ระบุชื่อแพ็กเกจ แอปอื่นรับไม่ได้) ไม่ออกอินเทอร์เน็ต และแอปปลายทางถามยืนยันก่อนรับ
+const apkLink = c => 'intent://setup?' + new URLSearchParams({url:c.url, key:c.key, place:c.place || ''}) + '#Intent;scheme=dashcam;package=th.s23.dashcam;end';
+$('bApk').onclick = () => { readForm(); if (!cfg.url || !cfg.key) { toast('ยังไม่มีลิงก์หรือรหัสในเครื่องนี้'); return; } location.href = apkLink(cfg); };
 $('bWipe').onclick = async () => { if (!confirm('ลบคลิปและรายการที่รอส่งทั้งหมดในมือถือ? กู้คืนไม่ได้')) return; await wipeAll(); $('testOut').textContent = 'ลบข้อมูลในมือถือแล้ว'; };
 $('bTest').onclick = async () => { readForm(); $('testOut').textContent = 'กำลังทดสอบ...'; try { const r = await post({test:true}); setAi(r.ai); $('testOut').textContent = 'เชื่อมต่อ Drive สำเร็จ' + (r.ai ? ' และ AI อ่านภาพพร้อมใช้' : ' แต่ยังไม่ได้ใส่ GEMINI_KEY'); } catch (e) { $('testOut').textContent = 'ยังเชื่อมต่อไม่ได้: ' + (e.name === 'TypeError' ? 'ตรวจลิงก์ หรือการตั้งค่า "ทุกคน" ตอน Deploy' : e.message); } };
 
